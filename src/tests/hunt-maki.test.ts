@@ -263,7 +263,7 @@ describe("maki — modelo e credencial", () => {
 	test("deriva deepseek/<model> e injeta DEEPSEEK_API_KEY", () => {
 		process.env.HOUNDSMAN_DEEP_SEEK_API_KEY = "sk-deepseek";
 		const model = requireMakiModel(project);
-		expect(model.spec).toBe("deepseek/deepseek-v4-pro");
+		expect(model.spec).toBe("deepseek/deepseek-flash");
 		expect(model.apiKeyEnv).toBe("DEEPSEEK_API_KEY");
 		expect(model.apiKey).toBe("sk-deepseek");
 	});

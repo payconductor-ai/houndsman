@@ -484,7 +484,7 @@ houndsman hunt --pr 456 --allow-partial  # finaliza mesmo se algum watchdog falh
 ```
 
 - Reaproveita a credencial já configurada (`HOUNDSMAN_DEEP_SEEK_API_KEY` → `DEEPSEEK_API_KEY`)
-  e o modelo de `ai.model` (default `deepseek/deepseek-v4-pro`).
+  e o modelo de `ai.model` (default `deepseek/deepseek-flash`).
 - O watchdog **não recebe escrita**: o maki devolve o JSON na resposta final e o houndsman
   valida e grava `findings/<watchdog>.json`. `bash`, rede e edição ficam negados.
 - Sem maki instalado, nada muda para a skill: `setup`, `doctor` e `/houndsman hunt` seguem

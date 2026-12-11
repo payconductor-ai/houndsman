@@ -23,9 +23,9 @@ import { fakeHoundsmanConfig } from "./fixtures/fake-project";
 const project = new ProjectConfig(fakeHoundsmanConfig);
 
 describe("config de IA", () => {
-	test("modelo default do DeepSeek é 4.1 flash", () => {
-		expect(DEFAULT_AI_MODEL).toBe("deepseek-v4-pro");
-		expect(project.aiModel).toBe("deepseek-v4-pro");
+	test("modelo default do DeepSeek é deepseek-flash", () => {
+		expect(DEFAULT_AI_MODEL).toBe("deepseek-flash");
+		expect(project.aiModel).toBe("deepseek-flash");
 	});
 });
 
