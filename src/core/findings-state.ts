@@ -475,13 +475,17 @@ export function applyFindingUpdate(
 export type SyncResult = {
 	ok: number;
 	moved: string[];
+	/** Perderam a âncora e seguem pendentes — revisar. */
 	stale: string[];
+	/** Concluídos por este sync (âncora corrigida com decisão `execute`). */
+	done: string[];
 };
 
 /**
- * Reancora todos os findings presentes lendo os arquivos atuais. Findings cuja
- * âncora sumiu viram `stale` (ou `done` se a decisão era `execute`).
- * Muta o estado em memória (o caller persiste).
+ * Reancora todos os findings presentes lendo os arquivos atuais. Âncora sumida
+ * vira `done` quando a decisão era `execute`; nos demais casos vira `stale`.
+ * Um finding já `done` é preservado em silêncio (não reabre nem aparece em
+ * `stale`). Muta o estado em memória (o caller persiste).
  */
 export function syncState(
 	state: FindingsStateFile,
@@ -490,27 +494,30 @@ export function syncState(
 ): SyncResult {
 	const moved: string[] = [];
 	const stale: string[] = [];
+	const done: string[] = [];
 	let ok = 0;
 
 	for (const finding of Object.values(state.findings)) {
 		if (!finding.present) continue;
 		const content = readFile(finding.file);
 		if (content === null) {
-			if (finding.execState !== "done") finding.execState = "stale";
+			if (finding.execState !== "done") {
+				finding.execState = "stale";
+				stale.push(finding.id);
+			}
 			finding.updatedAt = now;
-			stale.push(finding.id);
 			continue;
 		}
 		const { status, line } = reanchor(content, finding.anchor, finding.line);
 		if (status === "stale") {
-			finding.execState =
-				finding.decision === "execute" && finding.execState === "pending"
-					? "done"
-					: finding.execState === "done"
-						? "done"
-						: "stale";
+			if (finding.decision === "execute" && finding.execState === "pending") {
+				finding.execState = "done";
+				done.push(finding.id);
+			} else if (finding.execState !== "done") {
+				finding.execState = "stale";
+				stale.push(finding.id);
+			}
 			finding.updatedAt = now;
-			stale.push(finding.id);
 			continue;
 		}
 		if (status === "moved" && line !== null) {
@@ -523,8 +530,8 @@ export function syncState(
 		ok++;
 	}
 
-	if (moved.length > 0 || stale.length > 0) state.updatedAt = now;
-	return { ok, moved, stale };
+	if (moved.length > 0 || stale.length > 0 || done.length > 0) state.updatedAt = now;
+	return { ok, moved, stale, done };
 }
 
 /** Nº de ocorrências da âncora na versão atual do arquivo (diagnóstico). */

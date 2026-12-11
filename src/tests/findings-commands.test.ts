@@ -146,7 +146,21 @@ describe("findings command", () => {
 			);
 			expect(after[0].decision).toBe("execute");
 			expect(after[0].comment).toBe("trocar por unknown");
-			expect(after[0].history.length).toBeGreaterThan(0);
+			// O histórico é ruído no payload de listagem (opt-in em `--with-history`).
+			expect(after[0].history).toBeUndefined();
+
+			const full = JSON.parse(
+				run([
+					"list",
+					"--with-history",
+					"--dir",
+					run0.dir,
+					"--branch",
+					"main",
+					"--json",
+				]).output,
+			);
+			expect(full[0].history.length).toBeGreaterThan(0);
 		} finally {
 			run0.cleanup();
 		}
@@ -218,6 +232,30 @@ describe("findings command", () => {
 				run(["sync", "--dir", run0.dir, "--branch", "main", "--json"]).output,
 			);
 			expect(result.stale).toHaveLength(1);
+			expect(result.done).toEqual([]);
+		} finally {
+			run0.cleanup();
+		}
+	});
+
+	test("sync não reporta como stale um finding já concluído", () => {
+		const run0 = makeRun(ONE_FINDING);
+		try {
+			const id = JSON.parse(
+				run(["list", "--dir", run0.dir, "--branch", "main", "--json"]).output,
+			)[0].id;
+			run(["done", id, "--dir", run0.dir, "--branch", "main"]);
+
+			const result = JSON.parse(
+				run(["sync", "--dir", run0.dir, "--branch", "main", "--json"]).output,
+			);
+			// Já concluído: nem `stale` (que pede revisão) nem `done` (nada foi
+			// concluído agora) — o estado é preservado em silêncio.
+			expect(result.stale).toEqual([]);
+			expect(result.done).toEqual([]);
+			expect(run0.storage.readFindings(run0.reviewId)?.findings[id].execState).toBe(
+				"done",
+			);
 		} finally {
 			run0.cleanup();
 		}
@@ -413,6 +451,7 @@ describe("findings command", () => {
 			expect(parsed.totals.groups).toBe(2);
 			expect(parsed.current.key).toBe("file:src/a.ts");
 			expect(parsed.current.findings).toHaveLength(4);
+			expect(parsed.current.findings[0].history).toBeUndefined();
 			expect(parsed.others).toEqual([
 				expect.objectContaining({ key: "file:src/b.ts", count: 2 }),
 			]);

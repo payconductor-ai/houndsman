@@ -269,11 +269,16 @@ describe("cli smoke — imports dinâmicos", () => {
 			const parsed = JSON.parse(result.stdout) as {
 				branch: string;
 				status: string | null;
+				worktreePath: string | null;
 				findings: Record<string, number>;
+				queue: Record<string, number>;
 			};
 			expect(parsed.branch).toBe("main");
 			expect(parsed.status).toBeNull();
 			expect(parsed.findings.attention).toBe(1);
+			// Sem worktree gravado, a árvore é o clone atual.
+			expect(parsed.worktreePath).toBeNull();
+			expect(parsed.queue).toEqual({ execute: 0, pending: 1, inProgress: 0 });
 
 			const ping = runCli(project.cwd, [
 				"status",
@@ -284,6 +289,13 @@ describe("cli smoke — imports dinâmicos", () => {
 			]);
 			expect(ping.code).toBe(0);
 			expect(JSON.parse(ping.stdout).branch).toBe("main");
+
+			const text = runCli(project.cwd, ["status", "--branch", "main"]);
+			expect(text.code).toBe(0);
+			expect(text.stdout).toContain("Árvore: clone atual");
+			expect(text.stdout).toContain(
+				"Fila: 0 a corrigir · 0 em andamento · 1 sem triagem",
+			);
 		} finally {
 			project.cleanup();
 		}

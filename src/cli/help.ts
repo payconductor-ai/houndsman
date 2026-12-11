@@ -133,6 +133,7 @@ Flags:
   --severity <s>      Filtra por severidade (list, batch)
   --file <text>       Filtra por trecho do caminho (list)
   --all               Inclui findings ausentes do último relatório
+  --with-history      Inclui o histórico de triagem no JSON de list/batch
   --json              Saída JSON (contrato de máquina)
   --limit <n>         Limita o nº de itens (list)
   --group <key>       Grupo alvo no batch (default: o primeiro)
@@ -145,14 +146,18 @@ Flags:
 
 Como ler o resultado:
   houndsman findings list --json
-  houndsman findings summary --json
-  houndsman findings batch --json`;
+  houndsman findings show <id> --json    # detalhe completo (inclui history)
+  houndsman findings batch --json
+  houndsman findings summary --json`;
 
 /** Ajuda do `status`. */
 export const STATUS_HELP = `Uso: houndsman status [show|ping] [flags]
 
-Mostra o estado da run: status, commit revisado, heartbeat e achados por
-severidade. \`ping\` renova o heartbeat de uma execução em andamento.
+Mostra o estado da run: status, árvore revisada, commit revisado, heartbeat,
+achados por severidade e o tamanho da fila de correção.
+\`ping\` renova o heartbeat de uma execução em andamento.
+
+Estados: reviewing → review_done → fixing → fix_done.
 
 Flags:
   --branch <nome>     Branch alvo (default: a atual do git)
@@ -160,7 +165,9 @@ Flags:
   --json              Saída JSON:
                       { id, branch, variant, status, headSha, reviewedSha,
                         startedAt, heartbeatAt, updatedAt,
-                        findings: { blocking, attention, suggestion, nit } }
+                        worktreePath,          // null = clone atual
+                        findings: { blocking, attention, suggestion, nit },
+                        queue: { execute, pending, inProgress } }
 
 Exemplos:
   houndsman status

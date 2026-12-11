@@ -390,8 +390,9 @@ describe("syncState", () => {
 
 			const result = syncState(state, fileReader(after.cwd));
 			expect(result.moved).toHaveLength(1);
-			expect(result.stale).toHaveLength(1);
-			expect(result.stale).toContain(firstId);
+			// Concluído pelo sync: sai em `done`, não em `stale` (não é acionável).
+			expect(result.stale).toHaveLength(0);
+			expect(result.done).toContain(firstId);
 			expect(state.findings[firstId].execState).toBe("done");
 
 			const survivor = state.findings[result.moved[0]];

@@ -39,8 +39,14 @@ export class VerifyPresenter {
 				entry.basis === "jev"
 					? ` · Jev ${(entry.confidence ?? 0).toFixed(2)}`
 					: "";
+			// O tier local só sabe que a âncora continua no arquivo: o conteúdo em
+			// volta não é reavaliado. O rótulo evita ler "persiste" como prova.
+			const label =
+				entry.status === "persisting" && entry.basis === "anchor"
+					? "❌ persiste (âncora presente)"
+					: VERIFY_LABEL[entry.status];
 			lines.push(
-				`- \`${entry.id}\` ${VERIFY_LABEL[entry.status]} — **${entry.severity}** \`${location}\` — ${entry.rule}${via}`,
+				`- \`${entry.id}\` ${label} — **${entry.severity}** \`${location}\` — ${entry.rule}${via}`,
 				`  ${entry.message}`,
 			);
 			if (entry.detail) lines.push(`  _${entry.detail}_`);

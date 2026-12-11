@@ -149,6 +149,12 @@ function loadState(ctx: ReviewContext): FindingsStateFile {
 	return state;
 }
 
+/** Finding sem o histórico (payload de listagem/lote; `show` mantém completo). */
+function slimFinding(finding: FindingState): Omit<FindingState, "history"> {
+	const { history: _history, ...rest } = finding;
+	return rest;
+}
+
 /** Lê-modifica-grava o estado, atualizando `updatedAt` e a ordem. */
 function mutateState(
 	ctx: ReviewContext,
@@ -304,6 +310,9 @@ function execute(
 	options: FindingsContextOptions,
 ): FindingsCommandResult {
 	const ctx = openContext(storage, repo, parsed, options);
+	// O histórico de triagem é ruído no payload de listagem (é longo e raramente
+	// útil no lote). `--with-history` (ou `show <id>`) traz o detalhe completo.
+	const withHistory = parsed.bools.has("--with-history");
 	switch (parsed.sub ?? "list") {
 		case "list": {
 			const state = loadState(ctx);
@@ -313,7 +322,11 @@ function execute(
 				Number.isFinite(limit) && limit > 0 ? filtered.slice(0, limit) : filtered;
 			return {
 				output: parsed.bools.has("--json")
-					? JSON.stringify(findings, null, 2)
+					? JSON.stringify(
+							withHistory ? findings : findings.map(slimFinding),
+							null,
+							2,
+						)
 					: presenters.findings.list(state, findings),
 				exitCode: 0,
 			};
@@ -396,12 +409,15 @@ function execute(
 			const output = parsed.bools.has("--json")
 				? JSON.stringify(result, null, 2)
 				: [
-						`Sync — ${ctx.review.branch}: ${result.ok} ok, ${result.moved.length} movido(s), ${result.stale.length} stale.`,
+						`Sync — ${ctx.review.branch}: ${result.ok} ok, ${result.moved.length} movido(s), ${result.stale.length} stale, ${result.done.length} concluído(s).`,
 						result.moved.length > 0
 							? `Movidos: ${result.moved.join(", ")}`
 							: "",
 						result.stale.length > 0
 							? `Stale: ${result.stale.join(", ")}`
+							: "",
+						result.done.length > 0
+							? `Concluídos pelo sync: ${result.done.join(", ")}`
 							: "",
 					]
 						.filter(Boolean)
@@ -451,9 +467,18 @@ function execute(
 				offset: Number.isFinite(offset) ? offset : undefined,
 				group: parsed.values["--group"],
 			});
+			const payload = withHistory
+				? result
+				: {
+						...result,
+						current: {
+							...result.current,
+							findings: result.current.findings.map(slimFinding),
+						},
+					};
 			return {
 				output: parsed.bools.has("--json")
-					? JSON.stringify(result, null, 2)
+					? JSON.stringify(payload, null, 2)
 					: presenters.batch.render(result),
 				exitCode: 0,
 			};

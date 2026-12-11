@@ -79,13 +79,24 @@ houndsman --pr 456 --finalize
   e é reutilizado nas próximas execuções da mesma branch. Ele fica **dentro do workspace**
   (e o staging também) para o agente ler/executar sem prompts de permissão.
 - Use `--worktree <path>` para aproveitar um worktree já existente.
+- **Onde trabalhar:** `houndsman status --json` devolve `worktreePath` (`null` = clone atual),
+  `reviewedSha` e a `queue` de correção. Para localizar explicitamente uma árvore:
+  `houndsman worktree path <branch>` (ou `worktree list`). **Nunca** varra
+  `.houndsman/worktrees` — são cópias completas do repo (`add`/`remove`/`prune` gerenciam).
 - O prepare imprime `PR #456 — <head> → <base>`; use `<head>` em `status ping`,
   `findings` e `verify` (`--branch <head>`). A review guarda o worktree, então esses
-  comandos leem a árvore correta. `houndsman status --json` devolve `status`,
-  `reviewedSha` e a contagem de achados por severidade, sem parsear texto.
+  comandos leem a árvore correta.
+- Estados da run: `reviewing` → `review_done` → `fixing` → `fix_done` (o `status` deriva do
+  estado da triagem; não recalcule a fila para saber onde parou).
 - Depois do `--finalize`, leia o resultado com `houndsman resume`; o resumo não é
   gravado em arquivo no projeto.
 - PR de fork também funciona: o CLI busca `refs/pull/<n>/head`.
+
+> **Exit code no PowerShell:** `bun run houndsman …` ecoa `$ houndsman …` no stderr e o
+> PowerShell pode marcar a chamada como falha mesmo com o comando ok. Quando o exit code
+> importar (`--finalize --fail-on-blocking`, `verify --fail-on-persisting`), use
+> `bunx houndsman …` (ou `./node_modules/.bin/houndsman`); `bun run houndsman` fica para uso
+> humano.
 
 > **Depois de revisar (`hunt`), valide na UI:** `bun run houndsman server --open` — revise os
 > achados e marque os que devem ser executados (`execute`) antes de rodar `fix`.

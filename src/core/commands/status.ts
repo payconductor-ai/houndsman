@@ -6,6 +6,8 @@
  * segundo, mas não fingem que existe uma execução em andamento.
  */
 
+import { existsSync } from "node:fs";
+import type { FindingsStateFile } from "../findings-state";
 import { currentBranch } from "../pr-context";
 import { type RunStatus, touchRunStatus } from "../run-status";
 import type { RepoIdentity, ReviewRecord, StorageProvider } from "../storage/types";
@@ -15,6 +17,16 @@ export type StatusFindings = {
 	attention: number;
 	suggestion: number;
 	nit: number;
+};
+
+/** Tamanho da fila de correção (só findings presentes). */
+export type StatusQueue = {
+	/** `execute` ainda não concluídos — o que falta corrigir. */
+	execute: number;
+	/** Ainda não triados. */
+	pending: number;
+	/** Correção em andamento (`execState: in_progress`). */
+	inProgress: number;
 };
 
 export type StatusResult = {
@@ -27,28 +39,46 @@ export type StatusResult = {
 	startedAt?: string;
 	heartbeatAt?: string;
 	updatedAt: string;
+	/** Árvore revisada (worktree existente); `null` = clone atual. */
+	worktreePath: string | null;
 	/** Achados presentes no último relatório, por severidade. */
 	findings: StatusFindings;
+	queue: StatusQueue;
 };
 
-/** Conta os findings presentes por severidade. */
-function countFindings(storage: StorageProvider, reviewId: string): StatusFindings {
-	const counts: StatusFindings = {
+/** Contagens de severidade e da fila de correção a partir do estado de triagem. */
+function summarizeState(state: FindingsStateFile | null): {
+	findings: StatusFindings;
+	queue: StatusQueue;
+} {
+	const findings: StatusFindings = {
 		blocking: 0,
 		attention: 0,
 		suggestion: 0,
 		nit: 0,
 	};
-	const state = storage.readFindings(reviewId);
-	if (!state) return counts;
-	for (const finding of Object.values(state.findings)) {
+	const queue: StatusQueue = { execute: 0, pending: 0, inProgress: 0 };
+	for (const finding of Object.values(state?.findings ?? {})) {
 		if (!finding.present) continue;
-		counts[finding.severity] += 1;
+		findings[finding.severity] += 1;
+		if (finding.decision === "pending") queue.pending += 1;
+		if (finding.decision === "execute" && finding.execState !== "done") {
+			queue.execute += 1;
+		}
+		if (finding.execState === "in_progress") queue.inProgress += 1;
 	}
-	return counts;
+	return { findings, queue };
+}
+
+/** Worktree gravado, quando ainda existe (senão a árvore é o clone atual). */
+function worktreeOf(review: ReviewRecord): string | null {
+	return review.worktreePath && existsSync(review.worktreePath)
+		? review.worktreePath
+		: null;
 }
 
 function toResult(storage: StorageProvider, review: ReviewRecord): StatusResult {
+	const { findings, queue } = summarizeState(storage.readFindings(review.id));
 	return {
 		id: review.id,
 		branch: review.branch,
@@ -59,7 +89,9 @@ function toResult(storage: StorageProvider, review: ReviewRecord): StatusResult 
 		startedAt: review.startedAt,
 		heartbeatAt: review.heartbeatAt,
 		updatedAt: review.updatedAt,
-		findings: countFindings(storage, review.id),
+		worktreePath: worktreeOf(review),
+		findings,
+		queue,
 	};
 }
 

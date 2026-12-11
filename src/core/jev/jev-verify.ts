@@ -63,6 +63,29 @@ function groupByFile(cases: readonly JevVerifyCase[]): Map<string, JevVerifyCase
 	return map;
 }
 
+/** Motivo legível de o diff focado não existir para os grupos. */
+function noReferenceReason(
+	groups: readonly JevVerifyCase[][],
+	headSha: string | undefined,
+): string {
+	const files = [
+		...new Set(
+			groups
+				.map((group) => group[0]?.file)
+				.filter((file): file is string => Boolean(file)),
+		),
+	];
+	const sample =
+		files.length > 2
+			? `${files.slice(0, 2).join(", ")} +${files.length - 2}`
+			: files.join(", ");
+	if (!headSha) return `sem commit revisado (reviewedSha): ${sample}`;
+	const missingSha = groups.some((group) => group.every((item) => !item.foundAtSha));
+	return missingSha
+		? `sem foundAtSha em ${files.length} arquivo(s) (${sample})`
+		: `foundAtSha igual ao commit revisado em ${files.length} arquivo(s) (${sample})`;
+}
+
 /** Executa `fn` sobre `items` com concorrência limitada (ordem irrelevante). */
 async function mapWithConcurrency<T>(
 	items: readonly T[],
@@ -110,10 +133,11 @@ export class JevVerifier {
 		}
 
 		const groups = [...groupByFile(cases).values()];
+		const noRefGroups = groups.filter(
+			(group) => !referenceOf(group, options.headSha),
+		);
 		const jobs = groups.filter((group) => referenceOf(group, options.headSha));
-		const withoutRef =
-			cases.length - jobs.reduce((sum, group) => sum + group.length, 0);
-		let skipped = withoutRef;
+		let skipped = noRefGroups.reduce((sum, group) => sum + group.length, 0);
 
 		await mapWithConcurrency(
 			jobs,
@@ -136,8 +160,8 @@ export class JevVerifier {
 			checked: confidence.size,
 			skipped,
 			reason:
-				withoutRef > 0
-					? "sem commit de referência (foundAtSha) em algum arquivo"
+				noRefGroups.length > 0
+					? noReferenceReason(noRefGroups, options.headSha)
 					: undefined,
 		};
 	}

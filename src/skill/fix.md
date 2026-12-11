@@ -39,7 +39,30 @@ Cada finding tem duas dimensões independentes (ver `findings-state.ts`):
 
 ---
 
+## Comandos de triagem
+
+Fonte de verdade das flags: `houndsman help findings`.
+
+| Comando | Uso nesta capability |
+|---|---|
+| `findings summary --json` | Tamanho da fila (`byDecision.execute` menos os `done`). |
+| `findings batch --json` | Grupo atual + outros grupos (sem histórico; `--with-history` se precisar). |
+| `findings show <id> --json` | Detalhe de **um** finding, sem carregar o lote (inclui `history`). |
+| `findings set <id> --decision execute --exec done --comment "<motivo>"` | Fechar um item em uma única chamada. |
+| `findings done <id...>` / `findings reset <id...>` | Açúcar: concluir vários / devolver à fila. |
+| `findings sync` | Reancora as linhas por conteúdo (uma vez, após corrigir o grupo). |
+| `findings verify [--apply]` | Confere o que resolveu/persiste, sem re-revisar a PR. |
+| `findings location --json` | `{ backend, location }` do storage, sem abrir o `.db`. |
+
+---
+
 ## Procedimento (incremental — nunca de uma vez)
+
+**Onde trabalhar:** review feita na branch, no clone atual, **não tem worktree** — o working
+tree é o próprio clone. Review de PR usa o worktree gravado: descubra com
+`houndsman status --json` (`worktreePath`; `null` = clone atual) ou
+`houndsman worktree path <branch>`. **Nunca** varra `.houndsman/worktrees` para procurar a
+review — são cópias completas do repo (`worktree list|add|remove|prune` gerenciam).
 
 Em PRs grandes há muitos achados. **Nunca** carregue a fila inteira: o `batch` entrega um
 **grupo coeso, já paginado**, e a fila avança sozinha conforme você conclui os itens.
@@ -104,15 +127,25 @@ a `evidence`. Respeite o padrão que o watchdog cobra — não introduza um novo
 bun run houndsman findings sync
 ```
 
-O `sync` reancora cada finding por **conteúdo** (trecho + contexto) e reporta `ok` / `moved` /
-`stale`: âncora corrigida → vira `done` (quando a decisão era `execute`); âncora sumida de
-outro modo → `stale` (revisar).
+O `sync` reancora cada finding por **conteúdo** (trecho + contexto) e reporta
+`ok` / `moved` / `stale` / `done`: âncora corrigida com decisão `execute` → `done`
+(`Concluídos pelo sync`); âncora perdida e ainda pendente → `stale` (revisar).
+**Concluídos não são reabertos nem aparecem em `Stale`** — findings já `done` são preservados
+em silêncio.
 
 ### 5. Confirmar ou devolver
 
 Antes de fechar, confirme com o `verify` (barato): ele diz o que **resolveu** (`resolved`), o que
 **persiste** e o que ficou **incerto** — sem re-revisar a PR. Com `--apply`, os `resolved` viram
 `done` automaticamente.
+
+> **`persiste` ≠ “o defeito continua”.** O tier local só verifica se a **âncora de conteúdo**
+> ainda está no arquivo (o conteúdo em volta não é reavaliado). Num refactor que manteve o
+> trecho mas corrigiu o defeito, feche manualmente:
+> `findings set <id> --exec done --comment "<onde foi corrigido>"` — o `verify` não rebaixa
+> `done`. Para confirmação semântica dos casos ambíguos, ligue a IA
+> (`ai: { features: { verify: true } }`) ou use o tier Jev (`HOUNDSMAN_TYPE_SAFE_API_KEY`);
+> o custo é 1 chamada por arquivo ambíguo.
 
 ```bash
 bun run houndsman findings verify            # relatório (não altera o estado)
@@ -175,7 +208,8 @@ Arquivo: <file>
 ## Verificação
 
 - `bun run houndsman findings summary` → os corrigidos saíram de `execute`/`in_progress`.
-- `bun run houndsman findings sync` → sem `stale` inesperado.
+- `bun run houndsman findings sync` → sem `stale` inesperado (concluídos não aparecem como
+  `stale`).
 - `bun run houndsman findings verify` → o que **resolveu** / **persiste** / ficou **incerto**
   (sem re-revisar). Use `--apply` para marcar os `resolved` como `done`.
 - Rode o build/testes do **projeto consumidor** (não o houndsman) depois das correções.
@@ -194,7 +228,8 @@ Arquivo: <file>
 
 ## Anti-padrões
 
-- ❌ Carregar a fila inteira de uma vez (`findings list` sem filtro) — use `findings batch`.
+- ❌ Carregar a fila inteira de uma vez (`findings list` sem filtro) — use `findings batch`;
+  para um único achado, `findings show <id>`.
 - ❌ Corrigir vários grupos em paralelo (subagentes simultâneos sobre arquivos que se relacionam).
 - ❌ Editar o banco/storage à mão — use os comandos `findings`.
 - ❌ Corrigir findings `pending` ou `ignore` sem o usuário marcar `execute`.

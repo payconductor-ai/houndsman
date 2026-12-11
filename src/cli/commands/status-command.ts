@@ -7,8 +7,10 @@ import type { CliContext, Command } from "./command";
 /** Linhas de texto do status (o JSON é o contrato de máquina). */
 function renderStatus(result: StatusResult): string {
 	const findings = result.findings;
+	const queue = result.queue;
 	return [
 		`Branch: ${result.branch}${result.variant ? ` (variante ${result.variant})` : ""}`,
+		`Árvore: ${result.worktreePath ?? "clone atual"}`,
 		`Status: ${result.status ?? "—"}`,
 		`HEAD: ${result.headSha ?? "—"}`,
 		`Revisado: ${result.reviewedSha ?? "—"}`,
@@ -16,6 +18,8 @@ function renderStatus(result: StatusResult): string {
 		`Atualizado: ${result.updatedAt}`,
 		`Findings: ${findings.blocking} bloqueante(s), ${findings.attention} atenção, ` +
 			`${findings.suggestion} sugestão(ões), ${findings.nit} nit(s)`,
+		`Fila: ${queue.execute} a corrigir · ${queue.inProgress} em andamento · ` +
+			`${queue.pending} sem triagem`,
 	].join("\n");
 }
 
