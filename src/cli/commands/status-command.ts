@@ -1,8 +1,23 @@
 /** Comando `status` — mostra o status da run ou renova o heartbeat (`status ping`). */
 
-import { pingStatus, readStatus } from "../../core/commands/status";
+import { pingStatus, readStatus, type StatusResult } from "../../core/commands/status";
 import { ArgParser } from "../arg-parser";
 import type { CliContext, Command } from "./command";
+
+/** Linhas de texto do status (o JSON é o contrato de máquina). */
+function renderStatus(result: StatusResult): string {
+	const findings = result.findings;
+	return [
+		`Branch: ${result.branch}${result.variant ? ` (variante ${result.variant})` : ""}`,
+		`Status: ${result.status ?? "—"}`,
+		`HEAD: ${result.headSha ?? "—"}`,
+		`Revisado: ${result.reviewedSha ?? "—"}`,
+		`Heartbeat: ${result.heartbeatAt ?? "—"}`,
+		`Atualizado: ${result.updatedAt}`,
+		`Findings: ${findings.blocking} bloqueante(s), ${findings.attention} atenção, ` +
+			`${findings.suggestion} sugestão(ões), ${findings.nit} nit(s)`,
+	].join("\n");
+}
 
 export class StatusCommand implements Command {
 	readonly name = "status";
@@ -12,6 +27,7 @@ export class StatusCommand implements Command {
 		const action = parser.command();
 		const branch = parser.value("--branch");
 		const variant = parser.value("--variant");
+		const json = parser.has("--json");
 
 		if (action && action !== "ping" && action !== "show") {
 			context.err(
@@ -21,27 +37,30 @@ export class StatusCommand implements Command {
 		}
 
 		const engine = await context.engine();
-		const result =
-			action === "ping"
-				? pingStatus(engine.storage, engine.repo, branch, variant)
-				: readStatus(engine.storage, engine.repo, branch, variant);
+		let result: StatusResult;
+		try {
+			result =
+				action === "ping"
+					? pingStatus(engine.storage, engine.repo, branch, variant)
+					: readStatus(engine.storage, engine.repo, branch, variant);
+		} catch (error) {
+			context.err(error instanceof Error ? error.message : String(error));
+			return 1;
+		}
 
+		if (json) {
+			context.out(JSON.stringify(result, null, 2));
+			return 0;
+		}
 		if (action === "ping") {
 			context.out(
 				result.heartbeatAt
 					? `Heartbeat atualizado — ${result.branch} · ${result.status ?? "sem status"} · ${result.heartbeatAt}`
 					: `Sem execução ativa — ${result.branch} · ${result.status ?? "sem status"}.`,
 			);
-		} else {
-			context.out(
-				[
-					`Branch: ${result.branch}`,
-					`Status: ${result.status ?? "—"}`,
-					`Heartbeat: ${result.heartbeatAt ?? "—"}`,
-					`Atualizado: ${result.updatedAt}`,
-				].join("\n"),
-			);
+			return 0;
 		}
+		context.out(renderStatus(result));
 		return 0;
 	}
 }

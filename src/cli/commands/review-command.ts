@@ -4,15 +4,54 @@ import { ArgParser } from "../../core/arg-parser";
 import { runContextCommand } from "../../core/commands/context";
 import { parseReviewArgs } from "../../core/commands/review";
 import { resolveReviewWorkspace } from "../../core/engine/review-workspace";
-import { displayPath } from "../../core/paths";
+import { displayPath, REVIEW_RESUME_FILE } from "../../core/paths";
 import { prepareProgress, stepDone } from "../progress";
 import type { CliContext, Command } from "./command";
+
+/**
+ * Flags aceitas pelo prepare/finalize.
+ *
+ * Validadas no bootstrap: uma flag desconhecida (`--verison`) antes disparava o
+ * prepare inteiro, gastando IA e reescrevendo os artefatos da run.
+ */
+export const REVIEW_FLAGS: ReadonlySet<string> = new Set([
+	"--config",
+	"--base",
+	"--head",
+	"--branch",
+	"--variant",
+	"--pr",
+	"--worktree",
+	"--clean",
+	"--full",
+	"--no-jev",
+	"--no-ast",
+	"--no-ai",
+	"--no-ai-briefs",
+	"--no-context",
+	"--fail-on-blocking",
+	"--finalize",
+	"--report-only",
+	"--print",
+	"--dir",
+	"--json",
+	"--help",
+	"-h",
+]);
+
+/** Primeira flag desconhecida do prepare/finalize (`undefined` quando tudo ok). */
+export function unknownReviewFlag(args: readonly string[]): string | undefined {
+	return args.find(
+		(arg) => arg.startsWith("-") && !REVIEW_FLAGS.has(arg.split("=")[0]),
+	);
+}
 
 export class ReviewCommand implements Command {
 	readonly name = "";
 
 	async run(args: string[], context: CliContext): Promise<number> {
 		const options = parseReviewArgs(args);
+		const parser = ArgParser.from(args);
 		// O carregamento da config é logado pelo bootstrap (uma vez por processo).
 		const config = await context.config();
 		const workspaceStarted = Date.now();
@@ -91,11 +130,24 @@ export class ReviewCommand implements Command {
 			}
 		}
 		if (options.finalize) context.logger.step("Consolidando os findings…");
-		const result = await engine
-			.session(resolved)
-			.run(prepareProgress(context.logger));
+		const session = engine.session(resolved);
+		const result = await session.run(prepareProgress(context.logger));
 
 		for (const message of result.messages) context.out(message);
+
+		// `--print`: o resumo na saída, sem exigir um segundo comando. A dica de
+		// leitura (`houndsman resume`) já vem nas mensagens da pipeline.
+		if (options.finalize && parser.has("--print")) {
+			const resume = engine.storage.readArtifact(
+				session.context.review.id,
+				REVIEW_RESUME_FILE,
+			);
+			context.out(
+				resume
+					? resume.content.trimEnd()
+					: "Sem review-resume.md nesta run — use `houndsman artifacts` para listar os artefatos.",
+			);
+		}
 
 		if ("blockers" in result && options.failOnBlocking && result.blockers > 0) {
 			return 1;

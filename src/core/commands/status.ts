@@ -10,21 +10,56 @@ import { currentBranch } from "../pr-context";
 import { type RunStatus, touchRunStatus } from "../run-status";
 import type { RepoIdentity, ReviewRecord, StorageProvider } from "../storage/types";
 
+export type StatusFindings = {
+	blocking: number;
+	attention: number;
+	suggestion: number;
+	nit: number;
+};
+
 export type StatusResult = {
+	id: string;
 	branch: string;
+	variant?: string;
 	status: RunStatus | null;
+	headSha?: string;
+	reviewedSha?: string;
 	startedAt?: string;
 	heartbeatAt?: string;
 	updatedAt: string;
+	/** Achados presentes no último relatório, por severidade. */
+	findings: StatusFindings;
 };
 
-function toResult(review: ReviewRecord): StatusResult {
+/** Conta os findings presentes por severidade. */
+function countFindings(storage: StorageProvider, reviewId: string): StatusFindings {
+	const counts: StatusFindings = {
+		blocking: 0,
+		attention: 0,
+		suggestion: 0,
+		nit: 0,
+	};
+	const state = storage.readFindings(reviewId);
+	if (!state) return counts;
+	for (const finding of Object.values(state.findings)) {
+		if (!finding.present) continue;
+		counts[finding.severity] += 1;
+	}
+	return counts;
+}
+
+function toResult(storage: StorageProvider, review: ReviewRecord): StatusResult {
 	return {
+		id: review.id,
 		branch: review.branch,
+		variant: review.variant,
 		status: review.status,
+		headSha: review.headSha,
+		reviewedSha: review.reviewedSha,
 		startedAt: review.startedAt,
 		heartbeatAt: review.heartbeatAt,
 		updatedAt: review.updatedAt,
+		findings: countFindings(storage, review.id),
 	};
 }
 
@@ -52,7 +87,7 @@ export function readStatus(
 	branch?: string,
 	variant?: string,
 ): StatusResult {
-	return toResult(findReview(storage, repo, branch, variant));
+	return toResult(storage, findReview(storage, repo, branch, variant));
 }
 
 /** Renova o heartbeat de uma execução ativa (`reviewing`/`fixing`). */
@@ -64,5 +99,5 @@ export function pingStatus(
 	now?: string,
 ): StatusResult {
 	const review = findReview(storage, repo, branch, variant);
-	return toResult(touchRunStatus(storage, review.id, now));
+	return toResult(storage, touchRunStatus(storage, review.id, now));
 }

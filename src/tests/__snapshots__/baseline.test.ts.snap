@@ -198,7 +198,10 @@ houndsman --pr 456 --finalize
 - Use \`--worktree <path>\` para aproveitar um worktree já existente.
 - O prepare imprime \`PR #456 — <head> → <base>\`; use \`<head>\` em \`status ping\`,
   \`findings\` e \`verify\` (\`--branch <head>\`). A review guarda o worktree, então esses
-  comandos leem a árvore correta.
+  comandos leem a árvore correta. \`houndsman status --json\` devolve \`status\`,
+  \`reviewedSha\` e a contagem de achados por severidade, sem parsear texto.
+- Depois do \`--finalize\`, leia o resultado com \`houndsman resume\`; o resumo não é
+  gravado em arquivo no projeto.
 - PR de fork também funciona: o CLI busca \`refs/pull/<n>/head\`.
 
 > **Depois de revisar (\`hunt\`), valide na UI:** \`bun run houndsman server --open\` — revise os
@@ -296,7 +299,10 @@ houndsman --pr 456 --finalize
 - Use \`--worktree <path>\` para aproveitar um worktree já existente.
 - O prepare imprime \`PR #456 — <head> → <base>\`; use \`<head>\` em \`status ping\`,
   \`findings\` e \`verify\` (\`--branch <head>\`). A review guarda o worktree, então esses
-  comandos leem a árvore correta.
+  comandos leem a árvore correta. \`houndsman status --json\` devolve \`status\`,
+  \`reviewedSha\` e a contagem de achados por severidade, sem parsear texto.
+- Depois do \`--finalize\`, leia o resultado com \`houndsman resume\`; o resumo não é
+  gravado em arquivo no projeto.
 - PR de fork também funciona: o CLI busca \`refs/pull/<n>/head\`.
 
 > **Depois de revisar (\`hunt\`), valide na UI:** \`bun run houndsman server --open\` — revise os
@@ -637,11 +643,11 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
   },
   {
     "file": ".houndsman/core/skill/README.md",
-    "sha256": "b9d5725a87365c06",
+    "sha256": "314bdbd672e23d5b",
   },
   {
     "file": ".houndsman/core/skill/SETUP.md",
-    "sha256": "e7f587d1c8e459d1",
+    "sha256": "8847aaf390c9f3c0",
   },
   {
     "file": ".houndsman/core/skill/example-resume.md",
@@ -653,7 +659,7 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
   },
   {
     "file": ".houndsman/core/skill/hunt.md",
-    "sha256": "10ecf846c3b6880e",
+    "sha256": "bf4bf496b2071802",
   },
   {
     "file": ".houndsman/core/skill/train.md",
@@ -944,8 +950,9 @@ index 0000000..f4082f0
 
 exports[`baseline — artefatos de prepare/finalize gera classification, brief, manifest, resumo e state 2`] = `
 "Severidade: 1 pela regra.
-Triagem: sqlite:<cwd>\\houndsman.db#<uuid> — 1 finding(s).
-Resumo: sqlite:<cwd>\\houndsman.db#<uuid> (review-resume.md) — 1 bloqueante(s), 0 atenção."
+Triagem: 1 finding(s) — \`houndsman findings list\`.
+Resumo: review-resume.md — 1 bloqueante(s), 0 atenção.
+→ houndsman resume"
 `;
 
 exports[`baseline — artefatos de prepare/finalize gera classification, brief, manifest, resumo e state: review-resume.md 1`] = `

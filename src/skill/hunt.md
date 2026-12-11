@@ -190,7 +190,8 @@ staging dos subagentes em `<HOUNDSMAN_HOME>/work/<reviewId>/`:
 
 > O prepare imprime o caminho absoluto do diretório de briefs e cada brief traz o
 > `outputPath` do JSON que o subagente deve gravar. Briefs e contexto também ficam
-> persistidos no storage para auditoria; o staging é limpo após o `--finalize`.
+> persistidos no storage para auditoria; o staging é limpo após o `--finalize` — depois
+> disso, leia qualquer artefato com `houndsman artifacts`.
 >
 > **AST (TS/JS, ligado por padrão):** cada brief ganha a seção `Estrutura (AST)` com
 > símbolos adicionados/removidos/alterados, assinaturas e imports; o impacto reverso
@@ -378,9 +379,9 @@ Falha com mensagem clara se faltar algum `findings/<watchdog>.json` no staging. 
    confirmados e **conclusão**. É o único relatório em markdown — os achados ficam na triagem
    (`findings`, UI), sem serem duplicados em arquivo
 
-> **Resultado da revisão:** leia o `review-resume.md` (a saída do `--finalize` imprime o
-> caminho no storage). Ele é o contexto final para responder ao usuário sobre o resultado;
-> os achados individuais vêm de `findings list --json`.
+> **Resultado da revisão:** leia o `review-resume.md` com `houndsman resume` (o
+> `--finalize --print` também imprime no stdout). Ele é o contexto final para responder ao
+> usuário; os achados individuais vêm de `findings list --json`.
 
 Após finalizar, corrija os achados com a capability **`fix`** (`fix.md`): a UI ou os
 comandos `findings` levam do achado à correção.
@@ -454,12 +455,15 @@ Se a branch não for informada, detecta com `git branch --show-current`. Base do
 |---|---|
 | `houndsman context` | Passo 0 — contexto da PR via `gh` |
 | `houndsman` | Passo 1 — preparar (briefs + manifesto; incremental quando possível) |
-| `houndsman status ping` | Passo 2 — heartbeat da execução (antes de cada onda) |
-| `houndsman --finalize` | Passo 3 — gerar o relatório |
+| `houndsman status ping` | Passo 2 — heartbeat antes de cada onda; `--json` devolve status, `reviewedSha` e achados |
+| `houndsman --finalize` | Passo 3 — gerar o relatório (`--print` imprime o resumo) |
+| `houndsman resume` | Lê o `review-resume.md` (atalho de `artifacts cat`) |
+| `houndsman artifacts [sub]` | Lê qualquer artefato (`list`/`cat`/`path`, `--json`) |
 | `houndsman watchdog <id>` | Contexto de um watchdog (`--json`, `--rules`) |
 
 Flags do review: `--base` · `--head` · `--branch` · `--clean` · `--full` (força
-completo) · `--no-jev` · `--no-ast` · `--fail-on-blocking` (com `--finalize`).
+completo) · `--no-jev` · `--no-ast` · `--no-ai-briefs` · `--fail-on-blocking`
+(com `--finalize`) · `--print` · `--json` · `--version` · `--help`.
 
 > Persistência: SQLite global em `<HOUNDSMAN_HOME>/houndsman.db`. O staging dos subagentes
 > (`briefs/`, `findings/`, contexto) vive em `<HOUNDSMAN_HOME>/work/<reviewId>/` e é limpo

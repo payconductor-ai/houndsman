@@ -36,6 +36,9 @@ projeto **autocontida**), carregada em runtime.
 | `bun run build` | `bun build` → `dist/` (bundle único) |
 | `bun run grammars:sync` | (dev) atualiza `assets/grammars/`; o `houndsman update` copia para a camada |
 | `bun run houndsman -- <args>` | Executa o CLI localmente |
+| `bun run houndsman -- artifacts [sub]` | Lê os artefatos da run (`list`/`cat <nome>`/`path <nome>`, `--json`) |
+| `bun run houndsman -- resume` | Imprime o `review-resume.md` (atalho de `artifacts cat`) |
+| `bun run houndsman -- status --json` | Status da run em JSON (`status`, `reviewedSha`, achados) |
 | `bun run houndsman -- findings <sub>` | Triagem/correção dos findings (`list`/`set`/`done`/`sync`/`batch`/`verify`/...) |
 | `bun run houndsman -- compare --list` | Lista runs/variantes da branch (A/B) |
 | `bun run houndsman -- compare --a <x> --b <y>` | Compara duas variantes da mesma branch |
@@ -107,7 +110,7 @@ src/
 │   ├── doc-discoverer.ts    # descoberta de docs (DocDiscoverer)
 │   ├── registry-check.ts    # validações anti-drift (config-driven)
 │   ├── pr-context.ts        # contexto da PR via `gh`
-│   ├── commands/            # context · review · watchdog · findings · compare · golden · setup · update · test · scaffold
+│   ├── commands/            # context · review · artifacts · status · watchdog · findings · compare · golden · setup · update · test · scaffold
 │   └── jev/                 # subsistema Jev (pré-análise opcional)
 ├── server/           # servidor local (Bun.serve) + UI Preact
 │   ├── index.ts             # HoundsmanServer (rotas + shell)

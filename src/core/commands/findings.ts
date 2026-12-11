@@ -419,8 +419,25 @@ function execute(
 			};
 		}
 		case "path": {
+			// O staging só existe entre o prepare e o --finalize; depois disso o
+			// conteúdo vive no storage (`houndsman artifacts`).
+			const dir = ctx.work.root;
+			if (!existsSync(dir)) {
+				return {
+					output:
+						"Staging da run já foi limpo (após o --finalize). " +
+						"Use `houndsman artifacts` / `houndsman resume` para ler os artefatos.",
+					exitCode: 1,
+				};
+			}
+			return { output: dir, exitCode: 0 };
+		}
+		case "location": {
+			const location = ctx.storage.location(ctx.review.id);
 			return {
-				output: ctx.storage.location(ctx.review.id),
+				output: parsed.bools.has("--json")
+					? JSON.stringify({ backend: ctx.storage.kind, location }, null, 2)
+					: location,
 				exitCode: 0,
 			};
 		}
@@ -443,7 +460,7 @@ function execute(
 		}
 		default:
 			return {
-				output: `Subcomando '${parsed.sub}' desconhecido. Use: list, show, set, done, reset, sync, summary, batch, path.`,
+				output: `Subcomando '${parsed.sub}' desconhecido. Use: list, show, set, done, reset, sync, summary, batch, verify, submit, path, location.`,
 				exitCode: 1,
 			};
 	}

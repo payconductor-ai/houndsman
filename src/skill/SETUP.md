@@ -48,8 +48,9 @@ Além disso, adiciona o script `"houndsman": "houndsman"` ao `package.json` — 
 `bun run houndsman [...]` funciona na raiz do projeto. Runs, findings e artefatos ficam no
 storage global (`<HOUNDSMAN_HOME>/houndsman.db`) — fora do projeto.
 
-Flags: `--name <projeto>` · `--harness agents,claude|both|none` · `--force` (sobrescreve só os
-arquivos do usuário). É **idempotente** — arquivos do usuário existentes são mantidos.
+Flags: `--name <projeto>` · `--harness <agents|claude>` (default: both; `none` pula) ·
+`--force` (sobrescreve só os arquivos do usuário). É **idempotente** — arquivos do usuário
+existentes são mantidos.
 
 ## Atualizar (auto-gerados)
 

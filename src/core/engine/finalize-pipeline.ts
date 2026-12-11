@@ -159,7 +159,7 @@ export class FinalizePipeline {
 				attention: present.filter((f) => f.severity === "attention").length,
 				messages: [
 					`Nada a finalizar: nenhum ciclo de revisão pendente (status: ${status ?? "sem status"}).`,
-					"Se nada mudou desde a última revisão, o resumo anterior foi mantido; use `--full` para re-revisar.",
+					"Se nada mudou desde a última revisão, o resumo anterior foi mantido (leia com `houndsman resume`); use `--full` para re-revisar.",
 				],
 			};
 		}
@@ -318,16 +318,16 @@ export class FinalizePipeline {
 			}),
 		});
 
-		const location = ctx.storage.location(ctx.review.id);
 		messages.push(
-			`Triagem: ${location} — ${Object.keys(state.findings).length} finding(s).`,
+			`Triagem: ${Object.keys(state.findings).length} finding(s) — \`houndsman findings list\`.`,
 		);
 
 		const blockers = merged.filter((f) => f.severity === "blocking").length;
 		const attention = merged.filter((f) => f.severity === "attention").length;
 		messages.push(
-			`Resumo: ${location} (${REVIEW_RESUME_FILE}) — ${blockers} bloqueante(s), ${attention} atenção.`,
+			`Resumo: ${REVIEW_RESUME_FILE} — ${blockers} bloqueante(s), ${attention} atenção.`,
 		);
+		messages.push("→ houndsman resume");
 
 		// Lacuna de cobertura: arquivos do escopo que ninguém declarou ter revisado.
 		const gaps = reports.flatMap((report) => {
@@ -364,7 +364,12 @@ export class FinalizePipeline {
 		// O staging já cumpriu o papel (briefs/findings/contexto estão no storage).
 		ctx.work.clean();
 
-		return { reportPath: location, blockers, attention, messages };
+		return {
+			reportPath: ctx.storage.location(ctx.review.id),
+			blockers,
+			attention,
+			messages,
+		};
 	}
 
 	/**

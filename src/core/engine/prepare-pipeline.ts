@@ -622,7 +622,10 @@ export class PreparePipeline {
 
 		const aiTechnical =
 			ai && !opts.noAi ? new AiTechnicalSummarizer(ai).enabled : false;
-		const aiBriefs = ai && !opts.noAi ? new AiBriefEnricher(ai).enabled : false;
+		const aiBriefs =
+			ai && !opts.noAi && !opts.noAiBriefs
+				? new AiBriefEnricher(ai).enabled
+				: false;
 		// Independentes entre si: hipóteses do `general`, resumo técnico e planos
 		// dos briefs. Rodam juntos depois que a intenção está pronta.
 		const [, , aiPlans] = await Promise.all([

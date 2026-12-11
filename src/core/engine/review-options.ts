@@ -23,6 +23,8 @@ export type ReviewOptions = {
 	full: boolean;
 	/** Desativa as features de IA do fluxo normal. */
 	noAi: boolean;
+	/** Desativa só o enriquecimento de briefs por IA (mantém o resumo de intenção). */
+	noAiBriefs: boolean;
 	/** PR de origem (resolvida via `--pr`). */
 	pr?: number;
 	/** Worktree informado via flag (`--worktree`). */
@@ -43,5 +45,6 @@ export function defaultOptions(): ReviewOptions {
 		noAst: false,
 		full: false,
 		noAi: false,
+		noAiBriefs: false,
 	};
 }

@@ -105,6 +105,16 @@ houndsman hunt --pr 456       # prepare → maki (1 processo por brief) → fina
 Os dois caminhos produzem os mesmos artefatos e usam o mesmo staging. A skill
 `/houndsman hunt` continua sendo o caminho canônico para agentes externos.
 
+Em qualquer um dos caminhos, para ler o resultado sem abrir a UI nem o banco:
+
+```bash
+houndsman resume                        # review-resume.md no stdout
+houndsman artifacts                     # lista: nome, tipo, bytes e data
+houndsman artifacts cat manifest.json   # conteúdo do artefato
+houndsman artifacts path review-resume  # grava em temp e imprime o caminho
+houndsman status --json                 # status, reviewedSha e achados por severidade
+```
+
 ### 7. Várias PRs ao mesmo tempo (worktrees)
 
 Cada revisão pode rodar em um **worktree dedicado** (detached no commit da PR), sem

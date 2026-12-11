@@ -64,7 +64,10 @@ O CLI só substitui o despacho manual dos subagentes por processos maki headless
 | `houndsman context` | Contexto da PR via `gh` (`--pr <n>`/`--worktree <path>`) — o prepare já coleta com `--pr` |
 | `houndsman` | Passo 1 — preparar (gera os briefs) |
 | `houndsman --pr <n>` | Passo 1 em worktree dedicado (revisões paralelas) |
-| `houndsman --finalize` | Passo 3 — gravar a triagem e o resumo final (`--pr <n>` reusa o worktree) |
+| `houndsman --finalize` | Passo 3 — gravar a triagem e o resumo final (`--pr <n>` reusa o worktree; `--print` imprime o resumo) |
+| `houndsman artifacts [sub]` | Lê os artefatos da run (`list`/`cat <nome>`/`path <nome>`, `--json`) |
+| `houndsman resume` | Imprime o `review-resume.md` (atalho de `artifacts cat`) |
+| `houndsman status [ping]` | Status da run; `--json` devolve `status`, `reviewedSha` e achados |
 | `houndsman hunt [--pr <n>]` | Harness local opcional (maki): prepare → watchdogs → finalize |
 | `houndsman compare` | Compara duas runs/variantes (`--list`, `--a`, `--b` ou dois slugs) |
 | `houndsman golden` | Avalia runs contra um golden set de defeitos (`recall`/`precisão`) |
@@ -81,8 +84,9 @@ O CLI só substitui o despacho manual dos subagentes por processos maki headless
 ### Flags
 
 `--config <path>` · `--base <branch>` (default `main`) · `--head <ref>` (default `HEAD`) ·
-`--branch <nome>` · `--pr <n>` · `--worktree <path>` · `--clean` · `--full` · `--no-jev` ·
-`--fail-on-blocking` (no `--finalize`).
+`--branch <nome>` · `--variant <label>` · `--pr <n>` · `--worktree <path>` · `--clean` ·
+`--full` · `--no-jev` · `--no-ast` · `--no-ai` · `--no-ai-briefs` · `--fail-on-blocking` e
+`--print` (no `--finalize`). Globais: `--json` · `--version` · `--help`.
 
 ## Artefatos
 
@@ -102,8 +106,11 @@ Runs, findings e artefatos vivem no **storage global** (SQLite em `<HOUNDSMAN_HO
 | `context.json` / `context-brief.md` / `context-summary.json` | Contexto da PR |
 
 O **staging dos subagentes** fica em `<HOUNDSMAN_HOME>/work/<reviewId>/` e é limpo após o
-`--finalize`. Briefs e contexto também são persistidos como artefatos (acima); apenas os
-findings brutos existem só no staging:
+`--finalize`. Briefs e contexto também são persistidos como artefatos (acima); os findings
+brutos existem apenas no staging. Depois do `--finalize`, leia qualquer artefato com
+`houndsman artifacts` (`houndsman resume` imprime o `review-resume.md`).
+
+Arquivos do staging:
 
 | Arquivo | Conteúdo |
 |---|---|

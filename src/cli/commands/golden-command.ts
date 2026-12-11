@@ -8,33 +8,11 @@
 
 import { runGolden } from "../../core/commands/golden";
 import { ArgParser } from "../arg-parser";
+import { GOLDEN_HELP } from "../help";
 import type { CliContext, Command } from "./command";
 
 /** Flags com valor (não entram nos positionais). */
 const VALUE_FLAGS = new Set(["--branch", "--variant", "--slug", "--config"]);
-
-export const GOLDEN_HELP = `Uso: houndsman golden <arquivo.json> [flags]
-
-Avalia uma run (ou todas as variantes da branch) contra um golden set —
-defeitos já confirmados no código — e reporta recall/precisão.
-
-Flags:
-  --branch <nome>    Branch alvo (default: a atual do git)
-  --variant <rótulo> Avalia só uma variante
-  --slug <slug>      Avalia uma run específica
-  --json             Saída JSON (sem markdown)
-
-O relatório é gravado como \`golden-<slug>.md|json\` na run avaliada.
-
-Formato do arquivo:
-  { "version": 1, "title": "...", "commit": "abc1234",
-    "expected": [{ "id": "seller-api-key", "file": "src/a.ts",
-                   "line": 116, "tolerance": 30, "match": "sellerApiKey",
-                   "severity": "blocking", "note": "..." }] 1}
-
-Exemplos:
-  houndsman golden .houndsman/golden/asaas-split.json
-  houndsman golden .houndsman/golden/asaas-split.json --variant otimizado-5`;
 
 /** Primeiro argumento posicional (ignora flags com valor). */
 function positionalFile(args: readonly string[]): string | undefined {

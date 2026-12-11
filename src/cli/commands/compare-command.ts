@@ -8,26 +8,11 @@
 
 import { listRunsForCompare, runCompare } from "../../core/commands/compare";
 import { ArgParser } from "../arg-parser";
+import { COMPARE_HELP } from "../help";
 import type { CliContext, Command } from "./command";
 
 /** Flags com valor (não entram nos positionais). */
 const VALUE_FLAGS = new Set(["--branch", "--a", "--b", "--config"]);
-
-export const COMPARE_HELP = `Uso: houndsman compare [<slugA> <slugB>] [flags]
-
-Compara duas runs da mesma branch e grava o relatório na run B.
-
-Flags:
-  --branch <nome>   Branch alvo (default: a atual do git)
-  --a <variante>    Rótulo A (default: run principal)
-  --b <variante>    Rótulo B (obrigatório sem slugs)
-  --list            Lista as runs/variantes com contagem por severidade
-  --json            Saída JSON (sem markdown)
-
-Exemplos:
-  houndsman compare --branch feature/x --a baseline --b otimizado
-  houndsman compare feature-x--baseline-1a2b3c feature-x--otimizado-9f8e7d
-  houndsman compare --list --branch feature/x`;
 
 /** Argumentos posicionais (ignora flags com valor). */
 function positionals(args: readonly string[]): string[] {

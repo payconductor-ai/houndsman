@@ -81,7 +81,10 @@ houndsman --pr 456 --finalize
 - Use `--worktree <path>` para aproveitar um worktree já existente.
 - O prepare imprime `PR #456 — <head> → <base>`; use `<head>` em `status ping`,
   `findings` e `verify` (`--branch <head>`). A review guarda o worktree, então esses
-  comandos leem a árvore correta.
+  comandos leem a árvore correta. `houndsman status --json` devolve `status`,
+  `reviewedSha` e a contagem de achados por severidade, sem parsear texto.
+- Depois do `--finalize`, leia o resultado com `houndsman resume`; o resumo não é
+  gravado em arquivo no projeto.
 - PR de fork também funciona: o CLI busca `refs/pull/<n>/head`.
 
 > **Depois de revisar (`hunt`), valide na UI:** `bun run houndsman server --open` — revise os

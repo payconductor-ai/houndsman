@@ -33,5 +33,10 @@ export type CliContext = {
 /** Um subcomando do binário. */
 export interface Command {
 	readonly name: string;
+	/**
+	 * A saída é o contrato (conteúdo de arquivo/JSON): o bootstrap não imprime
+	 * progresso no stdout para não contaminar o que scripts/agentes leem.
+	 */
+	readonly rawOutput?: boolean;
 	run(args: string[], context: CliContext): Promise<number>;
 }

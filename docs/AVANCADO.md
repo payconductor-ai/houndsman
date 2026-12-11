@@ -358,19 +358,29 @@ motor e o `doctor` avisa.
 | `houndsman --base main` | Passo 1 — prepara os briefs |
 | `houndsman --pr <n>` | Prepara a PR em um worktree dedicado |
 | `houndsman --worktree <path>` | Prepara em um worktree já existente |
-| `houndsman --finalize` | Passo 3 — gera o relatório |
+| `houndsman --finalize` | Passo 3 — gera o relatório (`--print` imprime o resumo) |
+| `houndsman artifacts [sub]` | Lê os artefatos da run (`list`/`cat <nome>`/`path <nome>`, `--json`) |
+| `houndsman resume` | Imprime o `review-resume.md` (atalho de `artifacts cat`) |
 | `houndsman hunt [--pr <n>]` | Harness local opcional (maki): prepare → watchdogs → finalize |
 | `houndsman hunt install` | Baixa o maki fixado para `<HOUNDSMAN_HOME>/tools/maki` |
 | `houndsman worktree <ação>` | `list`/`add`/`remove`/`prune`/`path` dos worktrees |
 | `houndsman watchdog <id>` | Contexto de um watchdog (`--rules`, `--json`) |
-| `houndsman findings <sub>` | Triagem/correção dos findings (`list`/`show`/`set`/`done`/`reset`/`sync`/`summary`/`batch`/`verify`/`path`) |
+| `houndsman findings <sub>` | Triagem/correção dos findings (`list` · `set` · `batch` · `verify` · `submit`; detalhes em `houndsman help findings`) |
+| `houndsman status [ping]` | Status da run (`--json`: status, `reviewedSha`, achados por severidade) |
 | `houndsman server` | UI local de triagem + leitura de artefatos (`--port`, `--host`, `--open`, `--editor`) |
+| `houndsman help <comando>` | Ajuda de um comando (`<comando> --help` também funciona) |
 
-Flags: `--base <branch>` (default `main`) · `--head <ref>` (default `HEAD`) ·
-`--branch <nome>` · `--pr <n>` · `--worktree <path>` · `--config <path>` · `--clean` ·
-`--full` · `--no-jev` · `--no-ast` · `--no-ai` · `--fail-on-blocking` (com `--finalize`) ·
-`--allow-partial` · `--no-context` · `--hunt-model` · `--hunt-concurrency` · `--hunt-timeout`
-(com `hunt`) · `--editor <auto|vscode|jetbrains|none>` (com `server`).
+Flags do prepare/finalize: `--base <branch>` (default `main`) · `--head <ref>` (default `HEAD`) ·
+`--branch <nome>` · `--variant <label>` · `--pr <n>` · `--worktree <path>` · `--config <path>` ·
+`--clean` · `--full` · `--no-jev` · `--no-ast` · `--no-ai` · `--no-ai-briefs` ·
+`--fail-on-blocking` · `--print`.
+
+Globais: `--json` · `--version` · `--help`.
+`hunt`: `--allow-partial` · `--no-context` · `--hunt-model` · `--hunt-concurrency` · `--hunt-timeout`.
+`server`: `--editor <auto|vscode|jetbrains|none>`.
+
+> Flag desconhecida no prepare/finalize: exit 1, sem rodar a revisão — um typo não consome IA
+> nem reescreve os artefatos da run.
 
 ---
 

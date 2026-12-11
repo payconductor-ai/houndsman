@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runFindingsCommand, runVerifyCommand } from "../core/commands/findings";
@@ -270,15 +270,57 @@ describe("findings command", () => {
 		}
 	});
 
-	test("path devolve a referência do storage", () => {
+	test("location devolve a referência do storage", () => {
 		const run0 = makeRun(ONE_FINDING);
 		try {
 			run(["list", "--dir", run0.dir, "--branch", "main"]);
-			const result = run(["path", "--dir", run0.dir, "--branch", "main"]);
+			const result = run(["location", "--dir", run0.dir, "--branch", "main"]);
 			expect(result.exitCode).toBe(0);
 			expect(result.output).toContain("sqlite:");
 			expect(result.output).toContain(run0.reviewId);
+
+			const json = run([
+				"location",
+				"--json",
+				"--dir",
+				run0.dir,
+				"--branch",
+				"main",
+			]);
+			const parsed = JSON.parse(json.output) as {
+				backend: string;
+				location: string;
+			};
+			expect(parsed.backend).toBe("sqlite");
+			expect(parsed.location).toContain(run0.reviewId);
 		} finally {
+			run0.cleanup();
+		}
+	});
+
+	test("path aponta o staging e avisa quando já foi limpo", () => {
+		const run0 = makeRun(ONE_FINDING);
+		const originalHome = process.env.HOUNDSMAN_HOME;
+		try {
+			run(["list", "--dir", run0.dir, "--branch", "main"]);
+
+			// Staging vivo (entre o prepare e o --finalize).
+			const home = join(run0.dir, ".home");
+			process.env.HOUNDSMAN_HOME = home;
+			const staging = join(home, "work", run0.reviewId);
+			mkdirSync(staging, { recursive: true });
+			const alive = run(["path", "--dir", run0.dir, "--branch", "main"]);
+			expect(alive.exitCode).toBe(0);
+			expect(alive.output).toBe(staging);
+
+			// Depois do --finalize o staging é limpo: o conteúdo vive nos artefatos.
+			rmSync(staging, { recursive: true, force: true });
+			const cleaned = run(["path", "--dir", run0.dir, "--branch", "main"]);
+			expect(cleaned.exitCode).toBe(1);
+			expect(cleaned.output).toContain("--finalize");
+		} finally {
+			if (originalHome === undefined) delete process.env.HOUNDSMAN_HOME;
+			else process.env.HOUNDSMAN_HOME = originalHome;
 			run0.cleanup();
 		}
 	});

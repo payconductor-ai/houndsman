@@ -90,12 +90,16 @@ export {
 	mergeRanges,
 	summarizeScope,
 } from "./core/changed-scope";
+export type { ArtifactsCommandResult } from "./core/commands/artifacts";
+export { runArtifactsCommand, runResumeCommand } from "./core/commands/artifacts";
 export type {
 	FindingsCommandResult,
 	FindingsContextOptions,
 } from "./core/commands/findings";
 export { runFindingsCommand, runVerifyCommand } from "./core/commands/findings";
 export { ProjectScaffolder } from "./core/commands/scaffold";
+export type { StatusFindings, StatusResult } from "./core/commands/status";
+export { pingStatus, readStatus } from "./core/commands/status";
 export type {
 	AiProviderKind,
 	AiProviderOptions,

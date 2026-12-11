@@ -31,43 +31,9 @@ import { displayPath } from "../../core/paths";
 import { ProjectConfig } from "../../core/project-config";
 import { touchRunStatus } from "../../core/run-status";
 import { ArgParser } from "../arg-parser";
+import { HUNT_HELP } from "../help";
 import { prepareProgress, stepDone } from "../progress";
 import type { CliContext, Command } from "./command";
-
-/** Texto de ajuda do subcomando. */
-const HUNT_HELP = `Uso: houndsman hunt [--pr <n> | --branch <b> | --worktree <path>] [flags]
-
-Harness local (maki) da capability de revisão. A skill \`/houndsman hunt\` continua
-existindo: use-a quando a revisão for orquestrada por um agente externo
-(Copilot/Claude). O comando abaixo faz prepare → watchdogs via maki → finalize.
-
-Subcomandos:
-  install             Baixa o maki fixado para <HOUNDSMAN_HOME>/tools/maki
-  doctor              Diagnóstico do harness (binário, modelo, credencial)
-  uninstall           Remove o binário gerenciado
-
-Flags:
-  --pr <n>            Revisa a PR em worktree dedicado
-  --branch <b>        Branch alvo
-  --variant <label>   Rótulo da variante A/B (runs separadas para a mesma branch)
-  --worktree <path>   Worktree já existente
-  --allow-partial     Finaliza mesmo se algum watchdog falhar (findings vazios)
-  --no-context        Não coleta o contexto da PR via gh
-  --hunt-model <m>    Modelo do maki (provider/model-id)
-  --hunt-concurrency  Processos maki simultâneos
-  --hunt-timeout      Timeout por watchdog (ms)
-  --no-retry          Não repete saída inválida
-  --no-checklist      Sem a passada extra de fluxos/invariantes não verificados
-  --no-second-opinion Sem a passada adversarial do revisor de fluxo
-  --fail-on-blocking  Exit 1 se houver bloqueantes
-
-Instalação:
-  houndsman hunt install [--version vX.Y.Z] [--force] [--from <arquivo>]
-
-Ambiente:
-  HOUNDSMAN_MAKI_PATH     Binário do maki (vence a instalação gerenciada)
-  HOUNDSMAN_MAKI_VERSION  Versão a instalar (default: a fixada no pacote)
-  HOUNDSMAN_DEEP_SEEK_API_KEY  Credencial reaproveitada pelo maki (provider deepseek)`;
 
 /** Um subcomando do CLI. */
 export class HuntCommand implements Command {
@@ -364,9 +330,7 @@ export class HuntCommand implements Command {
 			context.logger.step("Consolidando os findings dos watchdogs…");
 			const finalized = session.finalize();
 			for (const message of finalized.messages) context.logger.info(message);
-			context.logger.success(
-				`Revisão finalizada: ${displayPath(finalized.reportPath)}`,
-			);
+			context.logger.success("Revisão finalizada.");
 			return options.failOnBlocking && finalized.blockers > 0 ? 1 : 0;
 		} finally {
 			engine.close();
