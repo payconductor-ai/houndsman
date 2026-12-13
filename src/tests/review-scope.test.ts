@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AstService } from "../core/ast/service";
+import { buildCarryover } from "../core/engine/carryover";
 import { ReviewScopeResolver, type ScopeOptions } from "../core/engine/review-scope";
 import type { FindingState, FindingsStateFile } from "../core/findings-state";
 import type { PrepareProgressEvent } from "../core/orchestrator";
@@ -568,4 +569,19 @@ describe("prepare — progresso", () => {
 			repo.cleanup();
 		}
 	}, 30_000);
+});
+
+describe("carry-over", () => {
+	test("não recarrega findings marcados como ignore", () => {
+		const previous = stateWith("a".repeat(40), {
+			abcdef1234: findingState({ decision: "ignore" }),
+			fedcba4321: findingState({
+				id: "fedcba4321",
+				file: "src/alpha/other.ts",
+				decision: "pending",
+			}),
+		});
+		const carried = buildCarryover(previous, new Set());
+		expect(carried.map((finding) => finding.file)).toEqual(["src/alpha/other.ts"]);
+	});
 });

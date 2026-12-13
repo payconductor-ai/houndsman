@@ -93,6 +93,10 @@ A severidade é **derivada**, não escolhida pelo watchdog:
 
 > Sem `impactClass` (relatório antigo), o motor mantém o valor emitido em `severity`.
 > Conflito de severidade numa mesma regra entre reviews deixa de existir: a regra é a fonte.
+>
+> **Blocking emergente:** além de `scenario` + `evidence`, o motor exige corroboração por
+> uma segunda passada independente. No fluxo da skill (uma passada), um `flow-break` sem
+> corroboração é rebaixado para `attention` — trate como ressalva forte, não como bloqueio.
 
 ## Regras
 

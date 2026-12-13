@@ -346,10 +346,33 @@ export function parseWatchdogReport(
 					.map(normalizeFindingPath)
 			: [];
 
+	// `skipped` pode vir como `"arquivo (motivo)"` ou como objeto
+	// (`{ file, reason }`). O motivo é preservado para leitura humana; a
+	// cobertura extrai o caminho com `declaredFilePath`.
+	const skippedPaths = (value: unknown): string[] => {
+		if (!Array.isArray(value)) return [];
+		const result: string[] = [];
+		for (const item of value) {
+			if (typeof item === "string") {
+				const path = normalizeFindingPath(item);
+				if (path) result.push(path);
+				continue;
+			}
+			if (typeof item !== "object" || item === null) continue;
+			const record = item as Record<string, unknown>;
+			const file = textOf(record.file) ?? textOf(record.path);
+			if (!file) continue;
+			const reason = textOf(record.reason) ?? textOf(record.motivo);
+			const path = normalizeFindingPath(file);
+			result.push(reason ? `${path} (${reason})` : path);
+		}
+		return result;
+	};
+
 	return {
 		watchdogId: obj.watchdogId,
 		reviewedFiles: paths(obj.reviewedFiles),
-		skipped: paths(obj.skipped),
+		skipped: skippedPaths(obj.skipped),
 		findings,
 	};
 }

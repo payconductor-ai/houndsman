@@ -198,8 +198,9 @@ staging dos subagentes em `<HOUNDSMAN_HOME>/work/<reviewId>/`:
 > (quem importa os arquivos alterados) aparece como mapa de leitura. É fail-open:
 > sem grammar/ABI, a revisão segue só com regex. Desative com `--no-ast`.
 >
-> **Trechos do diff:** cada brief recebe o patch `-U0` do seu domínio, com o teto
-> distribuído entre **todos** os arquivos (rateio igual + excedente por churn) — não há
+> **Trechos do diff:** cada brief recebe o patch `-U2` (com contexto local em cada hunk)
+> do seu domínio, com o teto distribuído entre **todos** os arquivos (rateio igual +
+> excedente por churn) — não há
 > arquivo "sem diff" só porque outro era maior. Trecho cortado vem com o marcador
 > `… [trecho truncado — abra o arquivo para o restante]`.
 
@@ -210,7 +211,7 @@ maps (padrões do projeto em `.houndsman/exclusions.ts`).
 
 ### Orçamento por brief (PRs grandes)
 
-O motor coleta o diff **uma única vez** (`git diff` + `git diff --numstat`) e classifica
+O motor coleta o diff **uma única vez** (`git diff -U2` + `git diff --numstat`) e classifica
 com **churn** (linhas adicionadas/removidas) por arquivo — o custo não cresce com o nº de
 arquivos da PR. Cada brief recebe no máximo `budgets.maxFilesPerBrief` arquivos (default 40),
 **priorizados pelo maior churn**:
@@ -344,7 +345,7 @@ Leia e execute o brief: <caminho absoluto impresso pelo prepare>/briefs/<watchdo
 Você é o watchdog <watchdog-id> do {{projectName}}.
 Use como raiz de leitura o **Worktree:** indicado no brief (nunca o clone principal).
 O brief já traz os trechos alterados (`## Trechos alterados (diff)`): comece por eles.
-Respeite o **Orçamento de exploração** do brief (6 leituras/6 buscas; `general`: 10/10):
+Respeite o **Orçamento de exploração** do brief (6 leituras/6 buscas; `general`: 10 leituras/12 buscas):
 se a prova não estiver no brief nem nesse orçamento, **não é achado**.
 Em `reviewedFiles`, liste apenas arquivos do seu domínio (subconjunto do brief).
 ```
@@ -368,7 +369,8 @@ houndsman --finalize              # alvo = branch atual
 
 Falha com mensagem clara se faltar algum `findings/<watchdog>.json` no staging. Quando todos existem:
 1. Valida o schema de cada JSON
-2. Deduplica achados por `(file, line, rule)` mesclando watchdogs sobrepostos
+2. Deduplica achados por `(arquivo, regra)` e por âncora de conteúdo, mesclando watchdogs
+   sobrepostos (a linha é cache, não identidade)
 3. Persiste a **triagem** no storage — um `id` curto e um `fingerprint` de conteúdo por
    finding, preservados entre execuções
 4. Marca como **`done`** os findings que sumiram do relatório (corrigidos manualmente entre

@@ -88,4 +88,19 @@ export class ProjectFiles {
 	reader(): FileReader {
 		return (relativePath: string) => this.read(relativePath);
 	}
+
+	/**
+	 * Leitor com cache em memória por caminho.
+	 *
+	 * O finalize confronta o mesmo arquivo em adjudicação, dedupe e reconstrução
+	 * do estado; sem cache, um arquivo com N findings era lido N vezes.
+	 */
+	cachedReader(): FileReader {
+		const cache = new Map<string, string | null>();
+		return (relativePath: string) => {
+			if (!cache.has(relativePath))
+				cache.set(relativePath, this.read(relativePath));
+			return cache.get(relativePath) ?? null;
+		};
+	}
 }

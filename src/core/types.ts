@@ -143,8 +143,6 @@ export type WatchdogRenderArgs = {
 	businessSummaryPath?: string;
 	/** Trechos alterados (`diff` por arquivo) — só para o revisor de fluxo. */
 	snippets?: readonly { file: string; snippet: string }[];
-	/** `true` no revisor de fluxo: exige devolver/gravar o modelo de intenção. */
-	flowReview?: boolean;
 	/** Escopo do diff por arquivo (símbolos alterados; hunks como fallback). */
 	changedScope?: ChangedScope;
 	/** Micro-alterações iguais em muitos arquivos (propagação mecânica). */

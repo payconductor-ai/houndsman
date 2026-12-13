@@ -94,7 +94,7 @@ houndsman context   ─► context.json ─► subagente ─► context-summary.
 
 - **Passo 0** — `context` coleta a PR via `gh`. Ausente/sem login/sem PR → `available:false`
   e exit 0 (a revisão segue sem a seção de contexto).
-- **Passo 1** — coleta o diff **uma única vez** (`diff-source`: `git diff` + `--numstat`),
+- **Passo 1** — coleta o diff **uma única vez** (`diff-source`: `git diff -U2` + `--numstat`),
   roda o **AST** (TS/JS; fail-open) para enriquecer classificação, brief e impacto, classifica
   conforme o `classify` de cada watchdog, aplica exclusões, roda a pré-análise Jev (se houver
   chave) e gera um brief por watchdog. Cada brief é **priorizado por churn** e limitado pelo
@@ -102,7 +102,8 @@ houndsman context   ─► context.json ─► subagente ─► context-summary.
   e deve ser registrado em `skipped`.
 - **Passo 2** — um subagente por brief (despachados em **ondas**) grava
   `findings/<watchdog>.json` (schema em `src/skill/OUTPUT-FORMAT.md`).
-- **Passo 3** — valida o schema, deduplica por `(file, line, rule)`, persiste a triagem
+- **Passo 3** — valida o schema, deduplica por `(arquivo, regra)` e por âncora de conteúdo,
+  persiste a triagem
   (id + fingerprint de conteúdo por finding) e grava o **resumo final** (`review-resume.md`)
   com negócio, pontos técnicos, cobertura por domínio e conclusão. **Falha** se faltar algum
   `findings/<watchdog>.json`.

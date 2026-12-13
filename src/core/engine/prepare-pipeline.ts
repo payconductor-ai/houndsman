@@ -50,8 +50,7 @@ import {
 } from "../defaults";
 import type { DiffSource } from "../diff-source";
 import { discoverDocs } from "../doc-discoverer";
-import { sortByRisk } from "../domain/budget";
-import { Classification } from "../domain/classification";
+import { selectByBudget, sortByRisk } from "../domain/budget";
 import { Watchdog } from "../domain/watchdog";
 import { ENV_NAMES } from "../env";
 import type { BudgetSelection, ClassificationResult } from "../file-classifier";
@@ -83,6 +82,7 @@ import {
 import type { ContextSummary } from "../report-builder";
 import { writeRunStatus } from "../run-status";
 import { systemClock } from "../services/clock";
+import { FileClassifier } from "../services/file-classifier";
 import { buildTechnicalSummary, type TechnicalSummary } from "../technical-summary";
 import type { WatchdogMeta } from "../types";
 import { findWatchdog } from "../watchdog-registry";
@@ -213,14 +213,55 @@ export function buildBriefSnippets(
 	}));
 }
 
-/** Aplica o orçamento aos arquivos de um watchdog. */
-function budgetFor(
-	classification: ClassificationResult,
+/** Seleção de arquivos de um brief (orçamento padrão ou recorte por fluxo). */
+export type BriefSelection = BudgetSelection & { sliced: boolean };
+
+/**
+ * Seleção única por brief — a mesma usada no brief, no orçamento, no manifesto e
+ * no plano de IA. Sem isso, o `general` era fatiado para 15 no brief enquanto o
+ * resto do pipeline continuava contando 40.
+ */
+export function selectBriefFiles(
 	id: string,
+	classification: Pick<ClassificationResult, "watchdogs" | "churn">,
+	business: BusinessSummary | null | undefined,
 	maxFiles: number,
 	priorities?: readonly HoundsmanPriority[],
-): BudgetSelection {
-	return Classification.from(classification).budgetFor(id, maxFiles, priorities);
+): BriefSelection {
+	const isGeneral = id === GENERAL_WATCHDOG_ID;
+	const sliced = isGeneral && shouldSliceGeneral(classification);
+	if (!sliced) {
+		const files = classification.watchdogs[id] ?? [];
+		return {
+			...selectByBudget(files, classification.churn, maxFiles, priorities),
+			sliced: false,
+		};
+	}
+	return {
+		...generalFlowFiles(classification, business, GENERAL_FLOW_MAX_FILES, priorities),
+		sliced: true,
+	};
+}
+
+/** Trechos do diff de um brief, com o mesmo teto usado na renderização. */
+export function briefSnippets(
+	id: string,
+	selection: BriefSelection,
+	patch: ReadonlyMap<string, string> | undefined,
+): { file: string; snippet: string }[] {
+	const isGeneral = id === GENERAL_WATCHDOG_ID;
+	return buildBriefSnippets(
+		selection.selected,
+		patch,
+		isGeneral
+			? {
+					total: GENERAL_BRIEF_SNIPPET_CHARS,
+					perFile: selection.sliced
+						? GENERAL_FLOW_SNIPPET_CHARS_PER_FILE
+						: GENERAL_BRIEF_SNIPPET_CHARS_PER_FILE,
+				}
+			: undefined,
+	);
 }
 
 /** Churn total (linhas alteradas) da PR. */
@@ -263,11 +304,26 @@ export function generalFlowFiles(
 	const normalize = (value: string): string =>
 		value.replace(/\\/g, "/").replace(/^\.\//, "");
 	const own = new Map(all.map((file) => [normalize(file), file]));
-	const flowFiles: string[] = [];
+	// Um arquivo pertence ao primeiro fluxo que o cita. A ordem é round-robin
+	// entre fluxos: um fluxo com 15 arquivos não consome todos os slots e deixa
+	// outro domínio do PR sem nenhum representante.
+	const queues: string[][] = [];
+	const claimed = new Set<string>();
 	for (const flow of business?.flows ?? []) {
+		const queue: string[] = [];
 		for (const file of flow.files ?? []) {
 			const match = own.get(normalize(file));
-			if (match && !flowFiles.includes(match)) flowFiles.push(match);
+			if (!match || claimed.has(match) || queue.includes(match)) continue;
+			queue.push(match);
+			claimed.add(match);
+		}
+		if (queue.length > 0) queues.push(queue);
+	}
+	const flowFiles: string[] = [];
+	while (queues.some((queue) => queue.length > 0)) {
+		for (const queue of queues) {
+			const next = queue.shift();
+			if (next) flowFiles.push(next);
 		}
 	}
 	const byChurn = sortByRisk(all, classification.churn, priorities);
@@ -316,7 +372,7 @@ function discoveryMessages(
 		? `${domains} watchdog(s) de domínio + revisor general`
 		: `${domains} watchdog(s)`;
 	const messages = [
-		`Discovery: ${label}, ${Object.keys(classification.files).length} arquivo(s), ${classification.deleted.length} deletado(s).`,
+		`Discovery: ${label}, ${Object.keys(classification.files).length} arquivo(s) revisável(is), ${classification.excluded.length} excluído(s), ${classification.deleted.length} deletado(s).`,
 		`Briefs: ${displayPath(briefsDir)}/`,
 	];
 	for (const file of classification.deleted) {
@@ -339,16 +395,22 @@ function changedScopeMessage(classification: RunClassification): string[] {
 function budgetMessage(
 	classification: ClassificationResult,
 	config: HoundsmanConfig,
+	business?: BusinessSummary | null,
 ): string[] {
 	const maxFiles = resolveMaxFilesPerBrief(config);
 	let overflow = 0;
 	for (const id of Object.keys(classification.watchdogs)) {
-		overflow += budgetFor(classification, id, maxFiles, config.priorities ?? [])
-			.overflow.length;
+		overflow += selectBriefFiles(
+			id,
+			classification,
+			business,
+			maxFiles,
+			config.priorities ?? [],
+		).overflow.length;
 	}
 	if (overflow === 0) return [];
 	return [
-		`Orçamento: ${maxFiles} arquivo(s)/brief — ${overflow} fora do orçamento (menor risco; registrar em skipped).`,
+		`Orçamento: ${maxFiles} arquivo(s)/brief (15 no recorte por fluxo do general) — ${overflow} fora do recorte (registrar em skipped).`,
 	];
 }
 
@@ -367,7 +429,10 @@ export function overlapMessage(
 	classification: Pick<ClassificationResult, "watchdogs">,
 ): string[] {
 	const counts = new Map<string, number>();
-	for (const files of Object.values(classification.watchdogs)) {
+	// O `general` recebe todos os arquivos por desenho: contá-lo faria a mensagem
+	// disparar em toda PR (todo arquivo estaria em ≥2 watchdogs).
+	for (const [id, files] of Object.entries(classification.watchdogs)) {
+		if (id === GENERAL_WATCHDOG_ID) continue;
 		for (const file of files) counts.set(file, (counts.get(file) ?? 0) + 1);
 	}
 	const shared = [...counts.values()].filter((count) => count > 1);
@@ -463,6 +528,8 @@ export class PreparePipeline {
 			opts.noAst ? undefined : ast,
 			ctx.git,
 			scopeProgress(timedProgress),
+			// Classificação por conteúdo lê a raiz da review (worktree), não o cwd.
+			new FileClassifier(config, ctx.files),
 		).resolve(previous, headSha);
 
 		// Mesmo commit já revisado: preserva artefatos e triagem, sem re-revisar.
@@ -495,7 +562,9 @@ export class PreparePipeline {
 				ctx.work.clean();
 				ctx.storage.deleteReview(ctx.review.id);
 				messages.push(
-					`Nenhuma alteração entre ${opts.base}...${opts.head} — nenhuma run criada.`,
+					classification.excluded.length > 0
+						? `Nenhum arquivo revisável entre ${opts.base}...${opts.head} (${classification.excluded.length} excluído(s)) — nenhuma run criada.`
+						: `Nenhuma alteração entre ${opts.base}...${opts.head} — nenhuma run criada.`,
 				);
 				return { messages, activeIds: [] };
 			}
@@ -620,6 +689,22 @@ export class PreparePipeline {
 			this.resolveBusinessSummary(businessInput),
 		);
 
+		// Seleção única por brief: brief, orçamento, manifesto e plano de IA
+		// precisam enxergar exatamente o mesmo recorte.
+		const maxFilesPerBrief = resolveMaxFilesPerBrief(config);
+		const briefSelections = new Map<string, BriefSelection>(
+			activeIds.map((id) => [
+				id,
+				selectBriefFiles(
+					id,
+					classification,
+					business,
+					maxFilesPerBrief,
+					config.priorities,
+				),
+			]),
+		);
+
 		const aiTechnical =
 			ai && !opts.noAi ? new AiTechnicalSummarizer(ai).enabled : false;
 		const aiBriefs =
@@ -649,6 +734,7 @@ export class PreparePipeline {
 					astImpact,
 					business,
 					patch,
+					briefSelections,
 				),
 			),
 		]);
@@ -712,6 +798,7 @@ export class PreparePipeline {
 				aiPlans,
 				business,
 				patch,
+				briefSelections,
 			),
 		);
 		const manifestBusiness: ManifestBusiness = {
@@ -728,11 +815,12 @@ export class PreparePipeline {
 				manifestAst,
 				manifestAi,
 				manifestBusiness,
+				briefSelections,
 			),
 		);
 		messages.push(
 			...discoveryMessages(activeIds, classification, ctx.work.briefsDir),
-			...budgetMessage(classification, config),
+			...budgetMessage(classification, config, business),
 			...changedScopeMessage(classification),
 			...overlapMessage(classification),
 			...jevSummary(jev),
@@ -826,6 +914,7 @@ export class PreparePipeline {
 		ast?: ManifestAst,
 		ai?: ManifestAi,
 		business?: ManifestBusiness,
+		selections?: ReadonlyMap<string, BriefSelection>,
 	): void {
 		new ManifestWriter(
 			this.ctx.storage,
@@ -833,7 +922,17 @@ export class PreparePipeline {
 			this.ctx.work,
 			new ProjectConfig(this.config),
 			this.opts,
-		).write(classification, activeIds, pending, jev, ast, ai, business);
+		).write(
+			classification,
+			activeIds,
+			pending,
+			jev,
+			ast,
+			ai,
+			business,
+			undefined,
+			selections,
+		);
 	}
 
 	private writeBriefs(
@@ -847,6 +946,7 @@ export class PreparePipeline {
 		aiPlans?: ReadonlyMap<string, BriefPlan>,
 		business?: BusinessSummary,
 		patch?: ReadonlyMap<string, string>,
+		selections?: ReadonlyMap<string, BriefSelection>,
 	): { generalSliced?: { selected: number; total: number } } {
 		const { ctx, config } = this;
 		const work = ctx.work;
@@ -857,16 +957,16 @@ export class PreparePipeline {
 		for (const id of activeIds) {
 			const def = findWatchdog(config, id);
 			if (!def) continue;
-			const isGeneral = id === GENERAL_WATCHDOG_ID;
-			const sliced = isGeneral && shouldSliceGeneral(classification);
-			const { selected, overflow } = sliced
-				? generalFlowFiles(
-						classification,
-						business,
-						GENERAL_FLOW_MAX_FILES,
-						config.priorities,
-					)
-				: budgetFor(classification, id, maxFilesPerBrief, config.priorities);
+			const selection =
+				selections?.get(id) ??
+				selectBriefFiles(
+					id,
+					classification,
+					business,
+					maxFilesPerBrief,
+					config.priorities,
+				);
+			const { selected, overflow, sliced } = selection;
 			if (sliced) {
 				summary.generalSliced = {
 					selected: selected.length,
@@ -919,18 +1019,7 @@ export class PreparePipeline {
 				propagationGaps,
 				// Todos os watchdogs recebem o diff: sem ele o subagente relê o arquivo
 				// inteiro só para enxergar as linhas alteradas. O `general` vê mais.
-				snippets: buildBriefSnippets(
-					selected,
-					patch,
-					isGeneral
-						? {
-								total: GENERAL_BRIEF_SNIPPET_CHARS,
-								perFile: sliced
-									? GENERAL_FLOW_SNIPPET_CHARS_PER_FILE
-									: GENERAL_BRIEF_SNIPPET_CHARS_PER_FILE,
-							}
-						: undefined,
-				),
+				snippets: briefSnippets(id, selection, patch),
 				changedScope: classification.changedScope,
 			});
 			const content = `${brief}\n`;
@@ -1220,6 +1309,9 @@ export class PreparePipeline {
 		if (!ai || opts.noAi) return;
 		const analyzer = new AiBusinessAnalyzer(ai);
 		if (!analyzer.enabled) return;
+		// As hipóteses existem para cobrir o que o brief do `general` não alcança.
+		// Em PR pequena o diff inteiro já está no brief; a chamada extra não agrega.
+		if (!shouldSliceGeneral(input.classification)) return;
 		const candidates = await analyzer.analyze({ business, payload: input });
 		if (candidates.length === 0) return;
 		jev.candidates.push(...candidates);
@@ -1249,6 +1341,7 @@ export class PreparePipeline {
 		astImpact: AstImpact | undefined,
 		business?: BusinessSummary,
 		patch?: ReadonlyMap<string, string>,
+		selections?: ReadonlyMap<string, BriefSelection>,
 	): Promise<Map<string, BriefPlan>> {
 		const { config, opts } = this;
 		const ai = this.deps.ai;
@@ -1263,12 +1356,16 @@ export class PreparePipeline {
 		for (const id of activeIds) {
 			const def = findWatchdog(config, id);
 			if (!def) continue;
-			const { selected } = budgetFor(
-				classification,
-				id,
-				maxFilesPerBrief,
-				config.priorities,
-			);
+			const selection =
+				selections?.get(id) ??
+				selectBriefFiles(
+					id,
+					classification,
+					business,
+					maxFilesPerBrief,
+					config.priorities,
+				);
+			const { selected } = selection;
 			const astFiles: AstFileBrief[] = selected.flatMap((file) => {
 				const analysis = astAnalyses?.get(file);
 				if (!analysis?.delta) return [];
@@ -1292,7 +1389,7 @@ export class PreparePipeline {
 				ast: astFiles,
 				docs,
 				business,
-				snippets: buildBriefSnippets(selected, patch),
+				snippets: briefSnippets(id, selection, patch),
 			});
 		}
 		return enricher.enrichAll(inputs);

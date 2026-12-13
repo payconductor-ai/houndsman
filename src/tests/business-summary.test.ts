@@ -293,13 +293,11 @@ describe("watchdog general", () => {
 				business: summary,
 				businessSummaryPath: "/tmp/business-summary.json",
 				snippets: [{ file: "src/alpha/a.ts", snippet: "@@ -1 +1 @@\n-a\n+b" }],
-				flowReview: true,
 			},
 			generalWatchdog,
 		).join("\n");
 		expect(markdown).toContain("## Modelo de intenção (negócio)");
 		expect(markdown).toContain("## Trechos alterados (diff)");
-		expect(markdown).toContain("## Obrigação de output (fluxo)");
 		expect(markdown).toContain("/tmp/business-summary.json");
 		expect(markdown).toContain("scenario");
 	});

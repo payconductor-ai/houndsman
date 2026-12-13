@@ -13,6 +13,7 @@ import {
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { summarizeBusiness } from "../business-summary";
 import type { HoundsmanConfig } from "../config";
+import { declaredFilePath, occurrenceKey } from "../finding-identity";
 import { buildStateFromFindings } from "../findings-state";
 import { syncResolvedThreads } from "../github-review";
 import type { JevCandidatesFile } from "../jev";
@@ -77,7 +78,12 @@ export function unaccountedFiles(
 	skippedFiles: readonly string[],
 	expectedFiles: readonly string[],
 ): string[] {
-	const accounted = new Set([...reviewedFiles, ...skippedFiles]);
+	// `skipped` pode carregar o motivo (`arquivo (budget)`); a cobertura compara
+	// caminhos, nunca a entrada literal.
+	const skippedPaths = skippedFiles
+		.map(declaredFilePath)
+		.filter((file): file is string => file !== null);
+	const accounted = new Set([...reviewedFiles, ...skippedPaths]);
 	return expectedFiles.filter((file) => !accounted.has(file));
 }
 
@@ -90,7 +96,10 @@ export function skippedInScope(
 	const reviewed = new Set(reviewedFiles);
 	const expected = new Set(expectedFiles);
 	return new Set(
-		skippedFiles.filter((file) => expected.has(file) && !reviewed.has(file)),
+		skippedFiles
+			.map(declaredFilePath)
+			.filter((file): file is string => file !== null)
+			.filter((file) => expected.has(file) && !reviewed.has(file)),
 	).size;
 }
 
@@ -172,6 +181,9 @@ export class FinalizePipeline {
 
 		const classification = this.artifacts.classification();
 		const activeIds = Object.keys(classification.watchdogs);
+		// Mesmo arquivo é lido em adjudicação, dedupe e estado; um cache evita
+		// repetir o I/O por finding.
+		const readFile = ctx.files.cachedReader();
 
 		const messages: string[] = [];
 		const ingested = ctx.work.readFindings(activeIds);
@@ -184,7 +196,7 @@ export class FinalizePipeline {
 		const adjudicated = adjudicateReports(ingested.reports, {
 			scope: classification.changedScope ?? {},
 			deleted: classification.deleted,
-			readFile: ctx.files.reader(),
+			readFile,
 			checkScope: project.adjudicationScope,
 			checkEvidence: project.adjudicationEvidence,
 		});
@@ -233,9 +245,7 @@ export class FinalizePipeline {
 		// Findings re-reportados neste ciclo + carry-over (arquivos inalterados).
 		// O dedupe recebe o leitor: a camada por âncora precisa do conteúdo para
 		// reconhecer dois achados emergentes apontando o mesmo trecho.
-		const deduped = dedupeFindingsWithStats(reports, {
-			readFile: ctx.files.reader(),
-		});
+		const deduped = dedupeFindingsWithStats(reports, { readFile });
 		const merged = mergeCarryover(deduped.findings, classification.carryover ?? []);
 		const emitted = reports.reduce((sum, report) => sum + report.findings.length, 0);
 		const collapsed = emitted - deduped.findings.length;
@@ -273,7 +283,7 @@ export class FinalizePipeline {
 		// (`reviewed.headSha`) habilita o review incremental e o diff focado do verify.
 		const state = buildStateFromFindings(merged, {
 			branch,
-			readFile: ctx.files.reader(),
+			readFile,
 			previous: ctx.storage.readFindings(ctx.review.id),
 			reviewedPaths: new Set([
 				...reports.flatMap((report) => report.reviewedFiles),
@@ -321,13 +331,29 @@ export class FinalizePipeline {
 		});
 		writeRunStatus(ctx.storage, ctx.review.id, { status: "review_done" });
 
+		// `ignore` continua na triagem (UI), mas não entra no veredito humano.
+		const ignoredKeys = new Set(
+			Object.values(state.findings)
+				.filter((finding) => finding.decision === "ignore")
+				.map((finding) => occurrenceKey(finding)),
+		);
+		const reported = merged.filter(
+			(finding) => !finding.id || state.findings[finding.id]?.decision !== "ignore",
+		);
+		const reportedReports = reports.map((report) => ({
+			...report,
+			findings: report.findings.filter(
+				(finding) => !ignoredKeys.has(occurrenceKey(finding)),
+			),
+		}));
+
 		this.artifacts.persistContext();
 		const context = ctx.work.readContextSummary() ?? this.artifacts.contextSummary();
 		const technical =
 			this.artifacts.technicalSummary() ??
 			this.artifacts.technicalFallback(classification);
 		const nameOf = (id: string): string => findWatchdog(config, id)?.name ?? id;
-		const domains = summarizeDomains(reports, classification, nameOf);
+		const domains = summarizeDomains(reportedReports, classification, nameOf);
 		// Resumo final — único artefato humano: negócio, técnico, cobertura e
 		// conclusão. Os achados ficam na triagem (storage/UI), não duplicados aqui.
 		ctx.storage.writeArtifact(ctx.review.id, {
@@ -340,7 +366,7 @@ export class FinalizePipeline {
 				context,
 				business,
 				classification,
-				findings: merged,
+				findings: reported,
 				technical,
 				domains,
 				candidates: jev.available ? jev.candidates : undefined,
@@ -351,8 +377,8 @@ export class FinalizePipeline {
 			`Triagem: ${Object.keys(state.findings).length} finding(s) — \`houndsman findings list\`.`,
 		);
 
-		const blockers = merged.filter((f) => f.severity === "blocking").length;
-		const attention = merged.filter((f) => f.severity === "attention").length;
+		const blockers = reported.filter((f) => f.severity === "blocking").length;
+		const attention = reported.filter((f) => f.severity === "attention").length;
 		messages.push(
 			`Resumo: ${REVIEW_RESUME_FILE} — ${blockers} bloqueante(s), ${attention} atenção.`,
 		);

@@ -7,7 +7,6 @@
 
 import type { AstFileBrief } from "../../ast/types";
 import { type BusinessSummary, renderBusinessLines } from "../../business-summary";
-import type { ChangedScope } from "../../changed-scope";
 import type { ChurnMap, Rule, WatchdogRenderContext } from "../../types";
 import { buildSystem } from "./base";
 
@@ -27,8 +26,6 @@ export type BriefPromptInput = {
 	business?: BusinessSummary | null;
 	/** Trechos alterados — a única fonte real para verificar lógica. */
 	snippets?: readonly { file: string; snippet: string }[];
-	/** Faixas revisáveis por arquivo. */
-	changedScope?: ChangedScope;
 };
 
 /** Instruções de sistema do enriquecimento. */

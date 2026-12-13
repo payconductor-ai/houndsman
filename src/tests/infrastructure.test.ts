@@ -105,7 +105,7 @@ describe("GitRepository", () => {
 			"+new",
 		].join("\n");
 		const { runner } = fakeGit({
-			"diff from..to": { ok: true, code: 0, stdout: patch, stderr: "" },
+			"diff -U2 from..to": { ok: true, code: 0, stdout: patch, stderr: "" },
 			"diff --numstat -z from..to": {
 				ok: true,
 				code: 0,
@@ -146,6 +146,21 @@ describe("ProjectFiles", () => {
 			expect(files.readJson("dir/a.txt")).toBeNull();
 			expect(files.exists("dir/a.txt")).toBe(true);
 			expect(files.reader()("dir/a.txt")).toBe("conteúdo");
+		} finally {
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
+	test("cachedReader lê cada caminho uma única vez", () => {
+		const cwd = mkdtempSync(join(tmpdir(), "houndsman-files-cache-"));
+		try {
+			const files = new ProjectFiles(cwd);
+			files.write("a.txt", "primeiro");
+			const read = files.cachedReader();
+			expect(read("a.txt")).toBe("primeiro");
+			files.write("a.txt", "segundo");
+			expect(read("a.txt")).toBe("primeiro");
+			expect(files.read("a.txt")).toBe("segundo");
 		} finally {
 			rmSync(cwd, { recursive: true, force: true });
 		}

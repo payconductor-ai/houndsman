@@ -85,7 +85,6 @@ src/
 │   ├── defaults.ts          # constantes default do motor
 │   ├── assets.ts            # assets embarcados (src/skill/) — usados para gerar a camada
 │   ├── paths.ts             # layout fixo da camada (.houndsman/) + relFromRoot
-│   ├── run-layout.ts        # caminhos de uma run (branch-slug)
 │   ├── types.ts             # Severity, Rule, WatchdogDefinition, defineWatchdog
 │   ├── watchdog-registry.ts # WatchdogRegistry (classes) + adaptadores
 │   ├── orchestrator.ts      # fachada: tipos + defaults + prepare/finalize
@@ -147,13 +146,14 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   são resolvidas por `import.meta.dir` (`core/assets.ts`), nunca pelo cwd. O `setup`/`update`
   copiam os wasm para `.houndsman/core/grammars/`; o consumidor **não** roda sync manual.
 - **Escopo do diff é obrigatório.** O `prepare` calcula `changedScope` por arquivo — o menor
-  símbolo folha do AST que contém cada âncora do `git diff -U0` + âncoras soltas; sem AST,
-  caem para os hunks — e o injeta no brief e na pré-análise. Finding
-  com `line` fora das faixas é código pré-existente, não escopo da revisão. Nunca volte a
-  mandar o watchdog "ler o arquivo inteiro". O brief recebe o patch `-U0` com o teto **rateado
-  entre todos os arquivos** (metade igual, o resto por churn) e declara um **orçamento de
-  exploração** (6 leituras/6 buscas por domínio; 10/10 no `general`) — sem prova dentro dele,
-  não há achado.- **Prioridade por caminho é config-driven.** Cada regra de `priorities` soma `bonus` (linhas de
+  símbolo folha do AST que contém cada âncora do patch (`git diff -U2`) + âncoras soltas; sem
+  AST, caem para os hunks — e o injeta no brief e na pré-análise. Finding com `line` fora das
+  faixas é código pré-existente, não escopo da revisão. Nunca volte a mandar o watchdog "ler o
+  arquivo inteiro". O brief recebe o patch `-U2` (contexto local em cada hunk) com o teto
+  **rateado entre todos os arquivos** (metade igual, o resto por churn) e declara um
+  **orçamento de exploração** (6 leituras/6 buscas por domínio; 10 leituras/12 buscas no
+  `general`) — sem prova dentro dele, não há achado.
+- **Prioridade por caminho é config-driven.** Cada regra de `priorities` soma `bonus` (linhas de
   churn equivalentes) e/ou satura o churn com `maxRiskFromChurn` — risco =
   `min(churn, teto) + bonus`, aplicado em `sortByRisk`/`selectByBudget` e no recorte do `general`.
   Sem config, churn puro. Nunca hardcode paths de consumidor no `core/`.
@@ -205,7 +205,9 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   nenhum outro casou; `classify` é ignorado e múltiplos fallbacks geram warning.
 - **Findings emergentes:** o `general` sempre pode emitir. Nos demais watchdogs continuam
   opt-in (`allowEmergentFindings: true`). Fora de regra, `blocking` só é aceito com
-  `scenario` + `evidence`; sem os dois o motor rebaixa para `attention`.- **Severidade é derivada, não escolhida.** Finding de regra usa a severidade declarada em
+  `scenario` + `evidence` **e** corroboração por uma segunda passada independente; sem isso
+  o motor rebaixa para `attention`.
+- **Severidade é derivada, não escolhida.** Finding de regra usa a severidade declarada em
   `Rule.severity` (o motor sobrescreve o valor emitido e avisa a divergência); emergente usa
   `impactClass` (`flow-break`/`contract-drift`/`degradation`/`cosmetic`) mapeado em
   `core/severity.ts`. Nunca volte a aceitar severidade livre para finding de regra.- **Env é fonte única e prefixado.** Chaves de integração usam `HOUNDSMAN_`

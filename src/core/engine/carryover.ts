@@ -33,7 +33,13 @@ export function buildCarryover(
 ): MergedFinding[] {
 	if (!previous) return [];
 	return Object.values(previous.findings)
-		.filter((finding) => finding.present && !changedPaths.has(finding.file))
+		.filter(
+			(finding) =>
+				// `ignore` é decisão explícita: não volta a poluir o próximo ciclo.
+				finding.present &&
+				finding.decision !== "ignore" &&
+				!changedPaths.has(finding.file),
+		)
 		.map((finding) => ({
 			id: finding.id,
 			ruleId: finding.ruleId,

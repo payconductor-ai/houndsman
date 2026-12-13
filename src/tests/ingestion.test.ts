@@ -53,6 +53,27 @@ describe("parseWatchdogReport — coerção", () => {
 		]);
 	});
 
+	test("aceita skipped em objeto e preserva o motivo", () => {
+		const report = parseWatchdogReport(
+			{
+				watchdogId: "alpha",
+				reviewedFiles: [],
+				skipped: [
+					"src/a.ts (budget)",
+					{ file: "src/b.ts", reason: "truncated" },
+					{ path: "src/c.ts" },
+				],
+				findings: [],
+			},
+			"findings/alpha.json",
+		);
+		expect(report?.skipped).toEqual([
+			"src/a.ts (budget)",
+			"src/b.ts (truncated)",
+			"src/c.ts",
+		]);
+	});
+
 	test("descarta com aviso só quando não há como identificar o achado", () => {
 		const errors: string[] = [];
 		const report = parseWatchdogReport(

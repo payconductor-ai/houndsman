@@ -8,11 +8,12 @@
 
 import { describe, expect, test } from "bun:test";
 import { renderBrief } from "../core/brief";
-import { generalWatchdog } from "../core/builtins";
+import { GENERAL_WATCHDOG_ID, generalWatchdog } from "../core/builtins";
 import type { BusinessSummary } from "../core/business-summary";
 import {
 	buildBriefSnippets,
 	generalFlowFiles,
+	selectBriefFiles,
 	shouldSliceGeneral,
 	truncatePatch,
 } from "../core/engine/prepare-pipeline";
@@ -246,5 +247,50 @@ describe("general — recorte por fluxo", () => {
 		expect(result.selected).toHaveLength(3);
 		expect(result.selected[0]).toBe("src/alpha/a.ts");
 		expect(result.overflow).toHaveLength(17);
+	});
+
+	test("intercala fluxos em round-robin antes de completar por risco", () => {
+		const twoFlows: BusinessSummary = {
+			source: "ai",
+			flows: [
+				{ name: "A", files: ["src/a1.ts", "src/a2.ts", "src/a3.ts"] },
+				{ name: "B", files: ["src/b1.ts"] },
+			],
+			invariants: [],
+			contracts: [],
+			states: [],
+		};
+		const result = generalFlowFiles(
+			{
+				watchdogs: {
+					general: ["src/a1.ts", "src/a2.ts", "src/a3.ts", "src/b1.ts"],
+				},
+				churn: {
+					"src/a1.ts": { additions: 100, deletions: 0 },
+					"src/a2.ts": { additions: 90, deletions: 0 },
+					"src/a3.ts": { additions: 80, deletions: 0 },
+					"src/b1.ts": { additions: 1, deletions: 0 },
+				},
+			},
+			twoFlows,
+			2,
+		);
+		expect(result.selected).toEqual(["src/a1.ts", "src/b1.ts"]);
+	});
+
+	test("selectBriefFiles usa o mesmo recorte de 15 do brief no general", () => {
+		const files = Array.from({ length: 41 }, (_, i) => `src/f${i}.ts`);
+		const churn = Object.fromEntries(
+			files.map((file, index) => [file, { additions: index + 1, deletions: 0 }]),
+		);
+		const selection = selectBriefFiles(
+			GENERAL_WATCHDOG_ID,
+			{ watchdogs: { general: files }, churn },
+			null,
+			40,
+		);
+		expect(selection.sliced).toBe(true);
+		expect(selection.selected).toHaveLength(15);
+		expect(selection.overflow).toHaveLength(26);
 	});
 });

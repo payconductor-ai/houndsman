@@ -60,6 +60,9 @@ function summarizeState(state: FindingsStateFile | null): {
 	const queue: StatusQueue = { execute: 0, pending: 0, inProgress: 0 };
 	for (const finding of Object.values(state?.findings ?? {})) {
 		if (!finding.present) continue;
+		// `ignore` é decisão explícita: fica visível na triagem, mas não conta
+		// no veredito nem na fila de correção.
+		if (finding.decision === "ignore") continue;
 		findings[finding.severity] += 1;
 		if (finding.decision === "pending") queue.pending += 1;
 		if (finding.decision === "execute" && finding.execState !== "done") {

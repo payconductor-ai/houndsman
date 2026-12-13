@@ -1,7 +1,7 @@
 /**
  * Escopo do diff (engine) — o que esta revisão realmente alterou.
  *
- * Traduz os hunks do diff (`-U0`) em faixas de linhas revisáveis por arquivo e,
+ * Traduz os hunks do diff (`-U2`; o contexto é ignorado) em faixas revisáveis por arquivo e,
  * quando o AST está disponível, no menor símbolo folha que contém cada âncora.
  * É a fonte única usada pelo brief e pela pré-análise para evitar
  * achados em código pré-existente.
@@ -45,7 +45,7 @@ export type ScopeEntry = { path: string; status: string };
 
 export type BuildChangedScopeInput = {
 	entries: readonly ScopeEntry[];
-	/** Patch por arquivo (idealmente `git diff -U0`, sem truncar). */
+	/** Patch por arquivo (idealmente `git diff -U2`, sem truncar). */
 	diff: DiffSource;
 	/** Análises da versão atual (`null`/ausente → fallback nos hunks). */
 	ast?: ReadonlyMap<string, AstAnalysis>;

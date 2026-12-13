@@ -10,7 +10,12 @@ import type { AstAnalysis, AstFacts } from "../ast/types";
 import { buildChangedScope, type ChangedScope, type ScopeEntry } from "../changed-scope";
 import type { HoundsmanConfig } from "../config";
 import { churnToRecord, type DiffSource } from "../diff-source";
-import { type ClassificationResult, parseEntries } from "../file-classifier";
+import {
+	type ClassificationResult,
+	type FileEntry,
+	isExcludedPath,
+	parsePatchEntries,
+} from "../file-classifier";
 import type { FindingsStateFile } from "../findings-state";
 import type { MergedFinding } from "../report-builder";
 import { FileClassifier } from "../services/file-classifier";
@@ -53,8 +58,9 @@ export type ReviewScope =
 			classification: RunClassification;
 			diff: DiffSource;
 			/**
-			 * Patch `-U0` sem truncar (path → hunks). É o insumo dos briefs: cada
-			 * watchdog recebe os trechos alterados em vez de reler arquivos inteiros.
+			 * Patch com contexto (`-U2`) sem truncar (path → hunks). É o insumo dos
+			 * briefs: cada watchdog recebe os trechos alterados com contexto local em
+			 * vez de reler arquivos inteiros.
 			 */
 			patch: Map<string, string>;
 			reviewedFrom?: string;
@@ -76,6 +82,7 @@ export type ScopeProgress = (event: ScopeProgressEvent) => void;
 /** Decide entre review completo e incremental. */
 export class ReviewScopeResolver {
 	private readonly options: ScopeOptions;
+	private readonly config: HoundsmanConfig;
 	private readonly classifier: FileClassifier;
 	private readonly ast?: AstService;
 	private readonly git: GitRepository;
@@ -87,9 +94,12 @@ export class ReviewScopeResolver {
 		ast?: AstService,
 		git: GitRepository = new GitRepository(),
 		onProgress?: ScopeProgress,
+		classifier?: FileClassifier,
 	) {
 		this.options = options;
-		this.classifier = new FileClassifier(config);
+		this.config = config;
+		// O classificador injetado lê conteúdo da raiz da review; sem ele, cai no cwd.
+		this.classifier = classifier ?? new FileClassifier(config);
 		this.ast = ast;
 		this.git = git;
 		this.onProgress = onProgress;
@@ -120,25 +130,27 @@ export class ReviewScopeResolver {
 			!this.git.isAncestor(prevSha, headSha)
 		) {
 			const diffData = this.step("diff", () => {
-				const diff = this.git.collectDiff(this.options.base, this.options.head);
-				const entries = parseEntries(
-					this.git.diffNameStatus(this.options.base, this.options.head),
-				);
+				// Um único patch com contexto (`-U2`) + `--numstat`: 2 spawns. O
+				// mesmo patch alimenta âncoras, delta AST, classificação e brief.
+				const diff = this.git.collectDiff(this.options.base, this.options.head, {
+					maxPerFileChars: Number.POSITIVE_INFINITY,
+				});
+				const entries = parsePatchEntries([...diff.byFile.values()].join("\n"));
 				const baseRef =
 					this.git.mergeBase(this.options.base, this.options.head) ??
 					this.options.base;
-				// Patch `-U0` sem truncar: mais preciso para delta AST e escopo.
-				const scopeDiff = this.zeroContext(
-					`${this.options.base}...${this.options.head}`,
-					diff,
-				);
-				return { diff, entries, baseRef, scopeDiff };
+				return { diff, entries, baseRef };
 			});
-			const { diff, entries, baseRef, scopeDiff } = diffData;
+			const { diff, entries, baseRef } = diffData;
 			const astService = this.ast;
 			const ast = astService
 				? await this.stepAsync("ast", () =>
-						astService.analyze(entries, scopeDiff, baseRef),
+						// Excluídos não são revisados — nem vale parseá-los.
+						astService.analyze(
+							this.reviewableEntries(entries),
+							diff,
+							baseRef,
+						),
 					)
 				: undefined;
 			const result = this.step("classify", () =>
@@ -149,7 +161,7 @@ export class ReviewScopeResolver {
 			return {
 				kind: "review",
 				diff,
-				patch: scopeDiff.byFile,
+				patch: diff.byFile,
 				ast,
 				classification: {
 					...result,
@@ -157,26 +169,28 @@ export class ReviewScopeResolver {
 					mode: "full",
 					changedScope: buildChangedScope({
 						entries: scopeEntries(entries, result),
-						diff: scopeDiff,
+						diff,
 						ast,
 					}),
 				},
 			};
 		}
 
-		const range = `${prevSha}..${headSha}`;
 		const diffData = this.step("diff", () => {
-			const diff = this.git.collectDiffSince(prevSha, headSha);
-			const entries = parseEntries(this.git.run(["diff", range, "--name-status"]));
-			const scopeDiff = this.zeroContext(range, diff);
-			return { diff, entries, scopeDiff };
+			const diff = this.git.collectDiffSince(
+				prevSha,
+				headSha,
+				Number.POSITIVE_INFINITY,
+			);
+			const entries = parsePatchEntries([...diff.byFile.values()].join("\n"));
+			return { diff, entries };
 		});
-		const { diff, entries, scopeDiff } = diffData;
+		const { diff, entries } = diffData;
 		const changedPaths = new Set(entries.map((entry) => entry.path));
 		const astService = this.ast;
 		const ast = astService
 			? await this.stepAsync("ast", () =>
-					astService.analyze(entries, scopeDiff, prevSha),
+					astService.analyze(this.reviewableEntries(entries), diff, prevSha),
 				)
 			: undefined;
 		const result = this.step("classify", () =>
@@ -194,7 +208,7 @@ export class ReviewScopeResolver {
 			carryover: buildCarryover(previous, changedPaths),
 			changedScope: buildChangedScope({
 				entries: scopeEntries(entries, result),
-				diff: scopeDiff,
+				diff,
 				ast,
 			}),
 		};
@@ -202,7 +216,7 @@ export class ReviewScopeResolver {
 			kind: "review",
 			classification,
 			diff,
-			patch: scopeDiff.byFile,
+			patch: diff.byFile,
 			reviewedFrom: prevSha,
 			ast,
 		};
@@ -235,21 +249,18 @@ export class ReviewScopeResolver {
 		}
 	}
 
+	/** Entradas que a revisão realmente lê (fora das exclusões). */
+	private reviewableEntries(entries: readonly FileEntry[]): FileEntry[] {
+		return entries.filter(
+			(entry) => !isExcludedPath(entry.path, this.config.exclusions),
+		);
+	}
+
 	private report(event: ScopeProgressEvent): void {
 		try {
 			this.onProgress?.(event);
 		} catch {
 			// Progresso nunca derruba a revisão.
-		}
-	}
-
-	/** Patch `-U0` do intervalo; falha aberta cai no diff já coletado. */
-	private zeroContext(range: string, fallback: DiffSource): DiffSource {
-		try {
-			const byFile = this.git.patchZeroContext(range);
-			return byFile.size > 0 ? { byFile, churn: fallback.churn } : fallback;
-		} catch {
-			return fallback;
 		}
 	}
 }
@@ -267,11 +278,11 @@ function factsOf(
 }
 
 /**
- * Entradas revisáveis do `--name-status`: exclui arquivos do `exclusions` e
- * deletados (não há código atual para ancorar finding).
+ * Entradas revisáveis do patch: exclui arquivos do `exclusions` e deletados
+ * (não há código atual para ancorar finding).
  */
 function scopeEntries(
-	entries: ReturnType<typeof parseEntries>,
+	entries: readonly FileEntry[],
 	result: ClassificationResult,
 ): ScopeEntry[] {
 	const excluded = new Set(result.excluded);

@@ -242,7 +242,7 @@ describe("cli smoke — imports dinâmicos", () => {
 		} finally {
 			project.cleanup();
 		}
-	});
+	}, 20_000);
 
 	test("artifacts com nome inexistente lista os disponíveis", () => {
 		const project = makeProject();

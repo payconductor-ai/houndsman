@@ -663,7 +663,7 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
   },
   {
     "file": ".houndsman/core/skill/OUTPUT-FORMAT.md",
-    "sha256": "0523fe42abfd1bd7",
+    "sha256": "28d6d6a4d50ca3c3",
   },
   {
     "file": ".houndsman/core/skill/README.md",
@@ -683,7 +683,7 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
   },
   {
     "file": ".houndsman/core/skill/hunt.md",
-    "sha256": "81ef90e6844a8e36",
+    "sha256": "c33e0fbe3e02c34a",
   },
   {
     "file": ".houndsman/core/skill/train.md",
@@ -697,11 +697,10 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
 `;
 
 exports[`baseline — artefatos de prepare/finalize gera classification, brief, manifest, resumo e state 1`] = `
-"Discovery: 1 watchdog(s) de domínio + revisor general, 3 arquivo(s), 1 deletado(s).
+"Discovery: 1 watchdog(s) de domínio + revisor general, 3 arquivo(s) revisável(is), 0 excluído(s), 1 deletado(s).
 Briefs: <cwd>/.home/work/<uuid>/briefs/
 Deletado (breaking change): src/alpha/old.ts
 Escopo: 2 arquivo(s), 0 símbolo(s) em 2 faixa(s) alterada(s).
-Escopo: 2 arquivo(s) em mais de um domínio (máx. 2) — cada domínio revisa o arquivo com o seu recorte.
 Jev: pulado (desativado (--no-jev)).
 AST: desabilitado ou sem grammar compatível.
 Sem contexto da PR (rode \`bun run houndsman context\` antes, se houver PR).
@@ -902,7 +901,7 @@ src/alpha/**
 
 ## Trechos alterados (diff)
 
-> Trechos já extraídos do diff (\`-U0\`, só linhas alteradas). Eles bastam
+> Trechos já extraídos do diff (\`-U2\`, linhas alteradas com contexto local). Eles bastam
 > para achar violações: **não abra os arquivos apenas para reler o que já
 > está aqui**. Use o arquivo só para contexto adjacente ou chamadores.
 

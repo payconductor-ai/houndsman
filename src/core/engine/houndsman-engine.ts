@@ -16,6 +16,7 @@ import { ProjectConfig } from "../project-config";
 import { FileClassifier } from "../services/file-classifier";
 import { FixBatchBuilder } from "../services/fix-batch-builder";
 import { GitRepository } from "../services/git-repository";
+import { ProjectFiles } from "../services/project-files";
 import { Verifier } from "../services/verifier";
 import { createStorage } from "../storage/factory";
 import { resolveRepoIdentity } from "../storage/repo-identity";
@@ -62,7 +63,9 @@ export class HoundsmanEngine {
 		this.mainRoot = resolve(
 			deps.mainRoot ?? mainRootOf(this.git, this.repoRootFallback()),
 		);
-		this.classifier = deps.classifier ?? new FileClassifier(raw);
+		// Conteúdo de `classify` é lido da raiz operacional (worktree), não do cwd.
+		this.classifier =
+			deps.classifier ?? new FileClassifier(raw, new ProjectFiles(this.root));
 		this.verifier = deps.verifier ?? new Verifier();
 		this.fixBatch = deps.fixBatch ?? new FixBatchBuilder();
 		this.storage = deps.storage ?? createStorage(raw);

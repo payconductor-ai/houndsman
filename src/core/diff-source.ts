@@ -22,10 +22,20 @@ export type DiffSource = {
 export type CollectDiffOptions = {
 	/** Teto de caracteres por arquivo no patch (default: 8_000). */
 	maxPerFileChars?: number;
+	/**
+	 * Linhas de contexto em volta dos hunks (default: 2).
+	 *
+	 * O brief usa o mesmo patch para âncoras, AST e trechos; duas linhas dão
+	 * assinatura/ramificação sem o custo de reler o arquivo inteiro.
+	 */
+	contextLines?: number;
 };
 
 /** Teto default de caracteres por arquivo no patch (compartilhado com o git-revision). */
 export const DEFAULT_MAX_PER_FILE_CHARS = 8_000;
+
+/** Contexto default dos hunks no patch único da review. */
+export const DEFAULT_DIFF_CONTEXT_LINES = 2;
 
 /** Novo caminho do arquivo a partir do cabeçalho de um segmento do patch. */
 function extractPath(segment: string): string | undefined {
@@ -112,7 +122,8 @@ export function collectDiff(
 	options: CollectDiffOptions = {},
 ): DiffSource {
 	const range = `${base}...${head}`;
-	const patch = runGit(["diff", range]);
+	const context = options.contextLines ?? DEFAULT_DIFF_CONTEXT_LINES;
+	const patch = runGit(["diff", `-U${context}`, range]);
 	return {
 		byFile: parseDiffIndex(
 			patch,

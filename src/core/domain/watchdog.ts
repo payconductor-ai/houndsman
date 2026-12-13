@@ -19,6 +19,27 @@ import {
 /** Tipo assumido quando `type` é omitido. */
 const DEFAULT_CLASSIFY_TYPE: NonNullable<ClassifyRule["type"]> = "filename";
 
+/**
+ * Cache de padrões de `classify`. A compilação acontece uma vez por padrão, não
+ * por arquivo; padrão inválido vira `null` e a regra simplesmente não casa
+ * (falha aberta — configuração ruim não derruba o prepare).
+ */
+const CLASSIFY_PATTERN_CACHE = new Map<string, RegExp | null>();
+
+function compiledPattern(value: string): RegExp | null {
+	if (CLASSIFY_PATTERN_CACHE.has(value)) {
+		return CLASSIFY_PATTERN_CACHE.get(value) ?? null;
+	}
+	let pattern: RegExp | null;
+	try {
+		pattern = new RegExp(value);
+	} catch {
+		pattern = null;
+	}
+	CLASSIFY_PATTERN_CACHE.set(value, pattern);
+	return pattern;
+}
+
 /** `true` se algum valor do conjunto casa o padrão. */
 function matchesAny(values: readonly string[], pattern: RegExp): boolean {
 	return values.some((value) => pattern.test(value));
@@ -31,7 +52,8 @@ export function matchesClassifyRule(
 	content: string | undefined,
 	facts?: AstFacts,
 ): boolean {
-	const pattern = new RegExp(rule.value);
+	const pattern = compiledPattern(rule.value);
+	if (!pattern) return false;
 	switch (rule.type ?? DEFAULT_CLASSIFY_TYPE) {
 		case "content":
 			return content !== undefined && pattern.test(content);

@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { type BusinessSummary, parseBusinessSummary } from "../business-summary";
-import { occurrenceKey } from "../finding-identity";
+import { declaredFilePath, occurrenceKey } from "../finding-identity";
 import {
 	type Finding,
 	parseWatchdogReport,
@@ -812,7 +812,7 @@ function coverageOf(
 	).size;
 	const skipped = new Set(
 		report.skipped
-			.map(declaredPath)
+			.map(declaredFilePath)
 			.filter((file): file is string => file !== null && domain.has(file)),
 	).size;
 	return {
@@ -821,12 +821,6 @@ function coverageOf(
 		skipped,
 		undeclared: Math.max(0, domain.size - reviewed - skipped),
 	};
-}
-
-/** Primeiro caminho de arquivo citado numa entrada de `skipped` (ou null). */
-function declaredPath(entry: string): string | null {
-	const match = entry.match(/[\w./-]+\.[A-Za-z0-9]{1,5}/);
-	return match ? normalizePath(match[0]) : null;
 }
 
 /**

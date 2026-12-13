@@ -21,6 +21,7 @@ import { matchWatchdogs, parseEntries } from "../core/file-classifier";
 import { runGit } from "../core/git-runner";
 import { GitRepository } from "../core/services/git-repository";
 import { defineWatchdog } from "../core/types";
+import { fakeHoundsmanConfig } from "./fixtures/fake-project";
 
 const parser = new AstParser();
 
@@ -262,6 +263,31 @@ describe("brief", () => {
 });
 
 describe("AstService (integração)", () => {
+	test("lê o arquivo atual da raiz da review, não do cwd", async () => {
+		const root = mkdtempSync(join(tmpdir(), "houndsman-ast-root-"));
+		const originalCwd = process.cwd();
+		try {
+			mkdirSync(join(root, "src"), { recursive: true });
+			writeFileSync(
+				join(root, "src", "rooted.ts"),
+				"export function rooted(): number { return 1; }\n",
+			);
+			// cwd propositalmente fora da raiz: antes da correção, o AST lia o
+			// caminho relativo do cwd e não encontrava o arquivo.
+			process.chdir(tmpdir());
+			const service = new AstService(
+				fakeHoundsmanConfig,
+				new GitRepository(),
+				root,
+			);
+			const facts = await service.factsOf("src/rooted.ts");
+			expect(facts?.symbols.some((symbol) => symbol.name === "rooted")).toBe(true);
+		} finally {
+			process.chdir(originalCwd);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	test("analisa delta e descobre importadores via git grep", async () => {
 		const cwd = mkdtempSync(join(tmpdir(), "houndsman-ast-"));
 		const originalCwd = process.cwd();

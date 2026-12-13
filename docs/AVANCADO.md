@@ -53,8 +53,8 @@ flowchart TD
 
 1. **Skill → CLI.** O agente principal invoca `/houndsman`; o skill chama o binário `houndsman`
    (nada de script manual).
-2. **Diff → classificação.** O CLI coleta o diff **uma única vez** (`git diff` + `--numstat`) —
-   o custo não cresce com o nº de arquivos —, aplica as exclusions e classifica cada arquivo
+2. **Diff → classificação.** O CLI coleta o diff **uma única vez** (`git diff -U2` +
+   `--numstat`) — o custo não cresce com o nº de arquivos —, aplica as exclusions e classifica cada arquivo
    pelo `classify` que cada watchdog declara. Além de `filename`/`content`, regras podem usar
    fatos do **AST** (`symbol`, `import`, `export`, `decorator`) quando a grammar está disponível.
    Cada arquivo ganha também o **churn** (linhas adicionadas/removidas). Arquivo sem dono fica
@@ -68,8 +68,8 @@ flowchart TD
    apenas o seu contexto — nunca o dos outros.
 5. **Findings em JSON.** Cada watchdog grava `findings/<id>.json` com schema fixo
    (`OUTPUT-FORMAT.md`) — markdown livre não consolida.
-6. **Consolidação.** `houndsman --finalize` valida os JSONs, deduplica por `(file, line, rule)`
-   (watchdogs sobrepostos não geram achado duplicado), agrupa por severidade **e por arquivo**
+6. **Consolidação.** `houndsman --finalize` valida os JSONs, deduplica por `(arquivo, regra)` e
+   por trecho ancorado (a linha é cache, não identidade), agrupa por severidade **e por arquivo**
    e persiste a triagem no storage — cada finding ganha um `id` e um **fingerprint de conteúdo**
    (a linha é cache, não identidade), base da triagem (Passo 4).
 7. **Resumo final.** O CLI grava **um único** artefato humano, `review-resume.md`: modelo de
@@ -108,12 +108,12 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
 **chamadas de IA do prepare**. O motor corta os dois:
 
 - **Trechos alterados no brief.** Todos os watchdogs recebem `## Trechos alterados (diff)`
-  (patch `-U0`, só linhas alteradas). O teto é **rateado entre todos os arquivos** do brief
-  (metade em partes iguais, o resto por churn): 24k/brief e 4k/arquivo no domínio,
+  (patch `-U2`, com contexto local em cada hunk). O teto é **rateado entre todos os arquivos**
+  do brief (metade em partes iguais, o resto por churn): 24k/brief e 4k/arquivo no domínio,
   32k/5k no `general`. Trecho cortado vem marcado (`… [trecho truncado]`), nunca como se
   fosse o diff inteiro.
 - **Orçamento de exploração.** O brief declara o teto de leitura/busca do subagente
-  (6/6 por domínio, 10/10 no `general`). Sem prova dentro do brief + orçamento, não há
+  (6/6 por domínio, 10 leituras/12 buscas no `general`). Sem prova dentro do brief + orçamento, não há
   achado — é o que impedia o `general` de gastar 10+ minutos rastreando a PR inteira.
 - **Recorte por fluxo do `general`.** Acima de **40 arquivos** ou **2.000 linhas alteradas**,
   o `general` deixa de amostrar 40 arquivos (~800 chars cada) e passa a revisar os arquivos
@@ -232,8 +232,9 @@ Revisar o arquivo inteiro faz o watchdog reportar problemas **pré-existentes**,
 PR mudou. O motor calcula um escopo determinístico no `prepare` e o injeta no brief e na
 pré-análise:
 
-- **Âncoras:** `git diff -U0` (sem truncar) — linhas adicionadas + posição no lado novo das
-  linhas removidas (mudança puramente de remoção também conta).
+- **Âncoras:** `git diff -U2` (sem truncar) — linhas adicionadas + posição no lado novo das
+  linhas removidas (mudança puramente de remoção também conta). O contexto do hunk é ignorado
+  pelas âncoras e usado nos trechos do brief.
 - **Símbolos:** para cada âncora, o **menor símbolo folha** do AST que a contém
   (função/método/tipo/enum/propriedade/interface). Containers (classe/interface/enum) não
   expandem sozinhos; âncoras fora de símbolo (imports, topo do módulo) viram faixas avulsas.

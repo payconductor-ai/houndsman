@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AxiosInstance } from "axios";
 import { renderBrief } from "../core/brief";
+import { GENERAL_WATCHDOG_ID } from "../core/builtins";
 import { parseReviewArgs } from "../core/commands/review";
 import { renderWatchdogContext } from "../core/commands/watchdog";
 import {
 	DEFAULT_JEV_CONCURRENCY,
 	DEFAULT_MAX_FILES_PER_BRIEF,
+	defineHoundsmanConfig,
 	resolveJevConcurrency,
 	resolveMaxFilesPerBrief,
 } from "../core/config";
@@ -24,6 +26,7 @@ import {
 	isExcludedPath,
 	matchWatchdogs,
 	parseEntries,
+	parsePatchEntries,
 	selectByBudget,
 	sortByRisk,
 } from "../core/file-classifier";
@@ -43,8 +46,7 @@ import {
 	sanitizeBranch,
 	type WatchdogReport,
 } from "../core/report-builder";
-import type { WatchdogMeta } from "../core/types";
-import { defineWatchdog } from "../core/types";
+import { defineWatchdog, type WatchdogMeta } from "../core/types";
 import { findWatchdog, getWatchdogContext } from "../core/watchdog-registry";
 
 import {
@@ -386,6 +388,43 @@ describe("classifyEntries", () => {
 		expect(result.watchdogs.alpha).toEqual(["src/alpha/y.ts"]);
 	});
 
+	test("excluídos não entram no mapa de arquivos revisáveis", () => {
+		const result = classifyEntries(
+			parseEntries("M\tdist/x.js\nM\tsrc/alpha/y.ts"),
+			fakeHoundsmanConfig,
+		);
+		expect(result.files["dist/x.js"]).toBeUndefined();
+		expect(result.files["src/alpha/y.ts"]).toEqual({ status: "modified" });
+	});
+
+	test("regra de conteúdo lê do leitor injetado (raiz da review)", () => {
+		const probe = defineWatchdog({
+			id: "probe",
+			name: "Probe",
+			description: "Watchdog por conteúdo.",
+			scope: "qualquer arquivo",
+			classify: [{ type: "content", value: "NEEDLE" }],
+			rules: [],
+			contextFiles: [],
+		});
+		const config = defineHoundsmanConfig({
+			projectName: "Probe",
+			watchdogs: { probe },
+			exclusions: [],
+			docMappings: [],
+		});
+		const readFile = (path: string): string | null =>
+			path === "any/file.ts" ? "// NEEDLE" : null;
+		const result = classifyEntries(
+			parseEntries("M\tany/file.ts"),
+			config,
+			{},
+			undefined,
+			readFile,
+		);
+		expect(result.watchdogs.probe).toEqual(["any/file.ts"]);
+	});
+
 	test("deletados não entram em watchdogs mas ficam em deleted", () => {
 		const result = classifyEntries(
 			parseEntries("D\tsrc/alpha/old.ts"),
@@ -402,6 +441,42 @@ describe("classifyEntries", () => {
 			fakeHoundsmanConfig,
 		);
 		expect(result.stats.alpha).toBe(2);
+	});
+});
+
+describe("parsePatchEntries", () => {
+	test("deriva status e rename do cabeçalho do patch", () => {
+		const patch = [
+			"diff --git a/src/a.ts b/src/a.ts",
+			"--- a/src/a.ts",
+			"+++ b/src/a.ts",
+			"@@ -1 +1 @@",
+			"-old",
+			"+new",
+			"diff --git a/src/old.ts b/src/new.ts",
+			"similarity index 100%",
+			"rename from src/old.ts",
+			"rename to src/new.ts",
+			"diff --git a/src/gone.ts b/src/gone.ts",
+			"deleted file mode 100644",
+			"--- a/src/gone.ts",
+			"+++ /dev/null",
+			"@@ -1 +0,0 @@",
+			"-x",
+			"diff --git a/src/added.ts b/src/added.ts",
+			"new file mode 100644",
+			"--- /dev/null",
+			"+++ b/src/added.ts",
+			"@@ -0,0 +1 @@",
+			"+y",
+		].join("\n");
+
+		expect(parsePatchEntries(patch)).toEqual([
+			{ path: "src/a.ts", status: "modified" },
+			{ path: "src/new.ts", oldPath: "src/old.ts", status: "renamed" },
+			{ path: "src/gone.ts", status: "deleted" },
+			{ path: "src/added.ts", status: "added" },
+		]);
 	});
 });
 
@@ -745,6 +820,22 @@ describe("report-builder", () => {
 		expect(
 			overlapMessage({ watchdogs: { alpha: ["a.ts"], beta: ["b.ts"] } }),
 		).toEqual([]);
+	});
+
+	test("ignora o general no overlap (ele recebe todos os arquivos)", () => {
+		expect(
+			overlapMessage({
+				watchdogs: {
+					[GENERAL_WATCHDOG_ID]: ["a.ts", "b.ts"],
+					alpha: ["a.ts"],
+					beta: ["b.ts"],
+				},
+			}),
+		).toEqual([]);
+	});
+
+	test("skipped com motivo continua contando como cobertura", () => {
+		expect(unaccountedFiles([], ["src/c.ts (budget)"], ["src/c.ts"])).toEqual([]);
 	});
 });
 

@@ -50,6 +50,18 @@ export function normalizeFindingPath(value: string): string {
 }
 
 /**
+ * Arquivo citado numa entrada de `skipped`.
+ *
+ * A entrada pode ser só o caminho ou `"caminho (motivo)"`; a cobertura compara
+ * caminhos, então o motivo nunca pode virar parte da identidade.
+ */
+export function declaredFilePath(entry: string): string | null {
+	const normalized = entry.replace(/\\/g, "/");
+	const match = normalized.match(/[\w./-]+\.[A-Za-z0-9]{1,5}/);
+	return match ? normalizeFindingPath(match[0]) : null;
+}
+
+/**
  * Chave de comparação do texto de uma regra.
  *
  * Ignora acento, caixa, pontuação, o prefixo reservado (`Lógica:`/`Domínio:`),

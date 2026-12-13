@@ -11,11 +11,18 @@ import type { HoundsmanConfig } from "./config";
 import { churnToRecord, collectChurn, type DiffSource } from "./diff-source";
 import { matchesClassifyRule } from "./domain/watchdog";
 import { runGit } from "./git-runner";
+import type { FileReader } from "./services/project-files";
 import type { ChurnMap, WatchdogDefinition } from "./types";
 
-type FileStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "unknown";
+export type FileStatus =
+	| "added"
+	| "modified"
+	| "deleted"
+	| "renamed"
+	| "copied"
+	| "unknown";
 
-type FileEntry = {
+export type FileEntry = {
 	path: string;
 	status: FileStatus;
 	oldPath?: string;
@@ -56,7 +63,8 @@ function hasContentRules<TId extends string>(
 }
 
 /** Lê o arquivo em UTF-8; `undefined` se indisponível (binário, ausente). */
-function readFileContent(filePath: string): string | undefined {
+function readFileContent(filePath: string, readFile?: FileReader): string | undefined {
+	if (readFile) return readFile(filePath) ?? undefined;
 	try {
 		return readFileSync(filePath, "utf8");
 	} catch {
@@ -87,7 +95,12 @@ export function matchWatchdogs<TId extends string>(
 
 /** `true` se o arquivo casa algum padrão de exclusão. */
 export function isExcludedPath(filePath: string, patterns: readonly RegExp[]): boolean {
-	return patterns.some((pattern) => pattern.test(filePath));
+	for (const pattern of patterns) {
+		// Regex global mantém `lastIndex` entre chamadas — zera para não pular match.
+		if (pattern.global) pattern.lastIndex = 0;
+		if (pattern.test(filePath)) return true;
+	}
+	return false;
 }
 
 /** Id do watchdog de último recurso (primeiro declarado), se houver. */
@@ -143,6 +156,66 @@ export function parseEntries(raw: string): FileEntry[] {
 	return entries;
 }
 
+/**
+ * Entradas (path + status) derivadas do próprio patch unificado.
+ *
+ * Evita um `git diff --name-status` extra: o `collectDiff` já traz o patch e o
+ * cabeçalho de cada arquivo declara criação, deleção, rename e cópia. Só o
+ * cabeçalho (antes do primeiro hunk) é inspecionado — uma linha de conteúdo não
+ * pode se passar por metadado.
+ */
+export function parsePatchEntries(patch: string): FileEntry[] {
+	const entries: FileEntry[] = [];
+	for (const segment of patch.split(/^diff --git /m)) {
+		if (!segment.trim()) continue;
+		const text = `diff --git ${segment}`;
+		const hunkAt = text.indexOf("\n@@");
+		const header = hunkAt >= 0 ? text.slice(0, hunkAt) : text;
+		const lines = header.split("\n");
+
+		let oldPath: string | undefined;
+		let newPath: string | undefined;
+		let status: FileStatus = "modified";
+
+		for (const line of lines) {
+			if (line.startsWith("new file mode")) status = "added";
+			else if (line.startsWith("deleted file mode")) status = "deleted";
+			else if (line.startsWith("rename from ")) {
+				status = "renamed";
+				oldPath = line.slice("rename from ".length).trim();
+			} else if (line.startsWith("rename to ")) {
+				newPath = line.slice("rename to ".length).trim();
+			} else if (line.startsWith("copy from ")) {
+				status = "copied";
+				oldPath = line.slice("copy from ".length).trim();
+			} else if (line.startsWith("copy to ")) {
+				newPath = line.slice("copy to ".length).trim();
+			} else if (line.startsWith("--- a/")) {
+				oldPath ??= line.slice("--- a/".length);
+			} else if (line.startsWith("+++ b/")) {
+				newPath ??= line.slice("+++ b/".length);
+			}
+		}
+
+		// Binário/renomeado sem `---`/`+++`: o cabeçalho `a/<old> b/<new>` ainda
+		// traz o caminho novo.
+		if (!newPath) {
+			const firstLine = lines[0] ?? "";
+			const marker = firstLine.lastIndexOf(" b/");
+			if (marker >= 0) newPath = firstLine.slice(marker + 3);
+		}
+
+		const path = newPath ?? oldPath;
+		if (!path) continue;
+		entries.push(
+			status === "renamed" || status === "copied"
+				? { path, oldPath, status }
+				: { path, status },
+		);
+	}
+	return entries;
+}
+
 // ---------------------------------------------------------------------------
 // Classificação
 // ---------------------------------------------------------------------------
@@ -152,6 +225,7 @@ export function classifyEntries<TId extends string>(
 	config: HoundsmanConfig<TId>,
 	churn: ChurnMap = {},
 	astFacts?: ReadonlyMap<string, AstFacts>,
+	readFile?: FileReader,
 ): ClassificationResult {
 	const watchdogFiles: Record<string, string[]> = {};
 	const files: ClassificationResult["files"] = {};
@@ -165,12 +239,15 @@ export function classifyEntries<TId extends string>(
 
 	for (const entry of entries) {
 		const { path, status, oldPath } = entry;
-		files[path] = oldPath ? { status, oldPath } : { status };
 
+		// Excluídos não são revisáveis: não entram no mapa de arquivos, que é a
+		// lista consumida pelo `general`, pelos payloads de IA e pelo resumo.
 		if (isExcludedPath(path, config.exclusions)) {
 			excluded.push(path);
 			continue;
 		}
+
+		files[path] = oldPath ? { status, oldPath } : { status };
 
 		if (status === "deleted") {
 			// Sem conteúdo para revisar — exposto separadamente p/ checagem de breaking change
@@ -178,7 +255,7 @@ export function classifyEntries<TId extends string>(
 			continue;
 		}
 
-		const content = needsContent ? readFileContent(path) : undefined;
+		const content = needsContent ? readFileContent(path, readFile) : undefined;
 		const facts = astFacts?.get(path);
 		const matched = matchWatchdogs(
 			path,
@@ -239,10 +316,17 @@ export function classifyRange<TId extends string>(
 	config: HoundsmanConfig<TId>,
 	diff?: DiffSource,
 	astFacts?: ReadonlyMap<string, AstFacts>,
+	readFile?: FileReader,
 ): ClassificationResult {
 	const entries = parseEntries(runGit(["diff", `${base}...${head}`, "--name-status"]));
 	const churn = diff?.churn ?? collectChurn(base, head);
-	const result = classifyEntries(entries, config, churnToRecord(churn), astFacts);
+	const result = classifyEntries(
+		entries,
+		config,
+		churnToRecord(churn),
+		astFacts,
+		readFile,
+	);
 	result.base = base;
 	result.head = head;
 	return result;

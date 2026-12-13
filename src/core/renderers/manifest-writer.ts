@@ -60,6 +60,12 @@ export type ManifestIngest = {
 	coerced: FindingCoercion[];
 };
 
+/** Recorte efetivo de um brief (orçamento padrão ou recorte por fluxo). */
+export type ManifestFileSelection = {
+	selected: readonly string[];
+	overflow: readonly string[];
+};
+
 /** Classificação enriquecida gravada pelo prepare (modo + incremental). */
 export type ManifestClassification = ClassificationResult & {
 	headSha?: string;
@@ -99,13 +105,21 @@ export class ManifestWriter {
 		ai?: ManifestAi,
 		business?: ManifestBusiness,
 		ingest?: ManifestIngest,
+		selections?: ReadonlyMap<string, ManifestFileSelection>,
 	): void {
 		const view = Classification.from(classification);
 		const maxFilesPerBrief = this.project.maxFilesPerBrief;
 		let filesOverBudget = 0;
+		// O finalize reescreve o manifesto sem os recortes do prepare. Reaproveita
+		// o que já estava gravado para não trocar o general fatiado por 40.
+		const previous = selections ? undefined : this.previousSelections();
 
 		const watchdogs = activeIds.map((id) => {
-			const selection = view.budgetFor(id, maxFilesPerBrief);
+			// O recorte real (ex.: general fatiado) vence o orçamento por id.
+			const selection =
+				selections?.get(id) ??
+				previous?.get(id) ??
+				view.budgetFor(id, maxFilesPerBrief);
 			filesOverBudget += selection.overflow.length;
 			const domain = this.project.watchdogs.find(id);
 			return {
@@ -175,5 +189,32 @@ export class ManifestWriter {
 			kind: "manifest",
 			content: `${JSON.stringify(manifest, null, 2)}\n`,
 		});
+	}
+
+	/** Recortes de arquivos gravados no manifesto anterior (prepare). */
+	private previousSelections(): Map<string, ManifestFileSelection> {
+		const artifact = this.storage.readArtifact(this.review.id, "manifest.json");
+		if (!artifact) return new Map();
+		try {
+			const parsed = JSON.parse(artifact.content) as {
+				watchdogs?: {
+					id?: string;
+					files?: string[];
+					overflow?: number;
+				}[];
+			};
+			const selections = new Map<string, ManifestFileSelection>();
+			for (const watchdog of parsed.watchdogs ?? []) {
+				if (!watchdog.id) continue;
+				selections.set(watchdog.id, {
+					selected: watchdog.files ?? [],
+					// O manifesto guarda só a contagem do excedente.
+					overflow: Array.from({ length: watchdog.overflow ?? 0 }, () => ""),
+				});
+			}
+			return selections;
+		} catch {
+			return new Map();
+		}
 	}
 }

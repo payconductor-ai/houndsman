@@ -6,13 +6,14 @@
  * revisão segue pelo caminho de regex.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import type { HoundsmanConfig } from "../config";
 import type { DiffSource } from "../diff-source";
 import { CORE_DIR } from "../paths";
 import { ProjectConfig } from "../project-config";
 import { GitRepository } from "../services/git-repository";
+import { ProjectFiles } from "../services/project-files";
 import { computeDelta } from "./diff";
 import { buildImpact, resolveImport } from "./impact";
 import { AstParser, languageForPath } from "./parser";
@@ -25,6 +26,7 @@ const GREP_PATHSPECS = ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"];
 export class AstService {
 	private readonly project: ProjectConfig;
 	private readonly git: GitRepository;
+	private readonly files: ProjectFiles;
 	private readonly parser: AstParser;
 
 	constructor(
@@ -34,6 +36,8 @@ export class AstService {
 	) {
 		this.project = new ProjectConfig(config);
 		this.git = git;
+		// Leitura sempre relativa à raiz da review (worktree), nunca ao cwd.
+		this.files = new ProjectFiles(root);
 		// Camada do projeto (quando presente); sem ela o parser usa o wasm embarcado.
 		const layerGrammars = join(root, CORE_DIR, "grammars");
 		this.parser = new AstParser({
@@ -151,7 +155,7 @@ export class AstService {
 					candidate,
 					item.source,
 					this.project.ast.aliases ?? {},
-					(path) => existsSync(path) || changedSet.has(path),
+					(path) => this.files.exists(path) || changedSet.has(path),
 				);
 				if (!resolved) continue;
 				const importers = importersByFile.get(resolved);
@@ -172,11 +176,7 @@ export class AstService {
 
 	/** Lê o conteúdo atual do arquivo; `null` se ausente/ilegível. */
 	private readWorkingFile(filePath: string): string | null {
-		try {
-			return readFileSync(filePath, "utf8");
-		} catch {
-			return null;
-		}
+		return this.files.read(filePath);
 	}
 
 	/** Lê o conteúdo de um arquivo numa ref; `null` se ausente. */

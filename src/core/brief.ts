@@ -362,7 +362,7 @@ function businessSection(args: WatchdogRenderArgs): string[] {
 	// O caminho canônico só interessa a quem reconstrói o modelo (`general`):
 	// nos demais, citá-lo induzia uma leitura extra do JSON completo.
 	const canonical =
-		args.businessSummaryPath && (isGeneral || args.flowReview)
+		args.businessSummaryPath && isGeneral
 			? ` · \`${args.businessSummaryPath}\` (versão canônica no staging)`
 			: "";
 	const lines = [
@@ -419,7 +419,7 @@ function snippetsSection(args: WatchdogRenderArgs): string[] {
 	const lines = [
 		"## Trechos alterados (diff)",
 		"",
-		"> Trechos já extraídos do diff (`-U0`, só linhas alteradas). Eles bastam",
+		"> Trechos já extraídos do diff (`-U2`, linhas alteradas com contexto local). Eles bastam",
 		"> para achar violações: **não abra os arquivos apenas para reler o que já",
 		"> está aqui**. Use o arquivo só para contexto adjacente ou chamadores.",
 		"",
@@ -435,27 +435,6 @@ function snippetsSection(args: WatchdogRenderArgs): string[] {
 		);
 	}
 	return lines;
-}
-
-/**
- * Obrigação de output do revisor de fluxo: ele reconstrói e persiste o modelo
- * de intenção (ou devolve `businessSummary` no harness local).
- */
-function flowReviewSection(args: WatchdogRenderArgs): string[] {
-	if (!args.flowReview) return [];
-	const output = args.businessSummaryPath ?? "business-summary.json";
-	return [
-		"## Obrigação de output (fluxo)",
-		"",
-		"1. **Recomece pelo modelo**: leia o diff e reconstrua intenção, fluxos, invariantes,",
-		"   contratos e estados. Se o modelo existente estiver incompleto, corrija-o.",
-		`2. **Persista** o modelo em \`${output}\` com \`source: "reviewer"\`.`,
-		"   No harness local (maki), devolva o mesmo objeto em `businessSummary` no JSON.",
-		"3. **Prove cada gap**: fora de regra, preencha `scenario` (gatilho concreto),",
-		"   `impact` (consequência observável) e `evidence` (trecho). Sem `scenario` + `evidence`,",
-		"   a severidade máxima é `attention`.",
-		"",
-	];
 }
 
 /** Linha de verificação (string legada ou objeto ancorado). */
@@ -648,7 +627,6 @@ export function defaultRenderBrief(
 	lines.push(...snippetsSection(args));
 	lines.push(...propagationSection(args));
 	lines.push(...propagationGapSection(args));
-	lines.push(...flowReviewSection(args));
 	lines.push(...aiPlanSection(args));
 	lines.push(...astSection(args));
 	lines.push(...optionalList("Prioridade de leitura", def.reviewFocus));

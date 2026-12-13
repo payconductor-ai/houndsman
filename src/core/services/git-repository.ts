@@ -7,6 +7,7 @@
 
 import {
 	type CollectDiffOptions,
+	DEFAULT_DIFF_CONTEXT_LINES,
 	DEFAULT_MAX_PER_FILE_CHARS,
 	type DiffSource,
 	parseDiffIndex,
@@ -138,14 +139,6 @@ export class GitRepository {
 		return parseNumstat(this.run(["diff", "--numstat", "-z", range]));
 	}
 
-	/**
-	 * Patch com contexto zero (`git diff -U0 range`), sem truncar por arquivo.
-	 * É compacto e exato nas linhas — base do escopo do diff e do delta AST.
-	 */
-	patchZeroContext(range: string): Map<string, string> {
-		return parseDiffIndex(this.run(["diff", "-U0", range]));
-	}
-
 	/** Patch por arquivo de um intervalo, opcionalmente restrito a `paths`. */
 	diffPatch(
 		range: string,
@@ -183,10 +176,14 @@ export class GitRepository {
 		from: string,
 		to: string,
 		maxPerFileChars: number = DEFAULT_MAX_PER_FILE_CHARS,
+		contextLines: number = DEFAULT_DIFF_CONTEXT_LINES,
 	): DiffSource {
 		const range = `${from}..${to}`;
 		return {
-			byFile: parseDiffIndex(this.run(["diff", range]), maxPerFileChars),
+			byFile: parseDiffIndex(
+				this.run(["diff", `-U${contextLines}`, range]),
+				maxPerFileChars,
+			),
 			churn: this.diffNumstat(range),
 		};
 	}

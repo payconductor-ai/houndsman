@@ -5,7 +5,7 @@
  * adicionam a mesma linha. Revisar N diffs de uma linha é desperdício; o risco
  * está no padrão (um representante) e nos outliers (quem fugiu do padrão).
  *
- * Tudo aqui é função pura sobre dados já coletados no prepare (patch `-U0`,
+ * Tudo aqui é função pura sobre dados já coletados no prepare (patch com contexto,
  * churn, delta/impacto do AST) — não há leitura extra de git nem chamada de IA.
  */
 

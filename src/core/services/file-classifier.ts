@@ -11,13 +11,17 @@ import type { DiffSource } from "../diff-source";
 import { Classification } from "../domain/classification";
 import { classifyEntries, classifyRange, type parseEntries } from "../file-classifier";
 import type { ChurnMap } from "../types";
+import { ProjectFiles } from "./project-files";
 
 /** Classificador de arquivos alterados por domínio de review. */
 export class FileClassifier {
 	private readonly config: HoundsmanConfig;
+	private readonly files: ProjectFiles;
 
-	constructor(config: HoundsmanConfig) {
+	/** `files` resolve o conteúdo das regras `classify: { type: "content" }`. */
+	constructor(config: HoundsmanConfig, files: ProjectFiles = new ProjectFiles()) {
 		this.config = config;
+		this.files = files;
 	}
 
 	/** Classifica entradas já parseadas (`git diff --name-status`). */
@@ -26,7 +30,9 @@ export class FileClassifier {
 		churn: ChurnMap = {},
 		astFacts?: ReadonlyMap<string, AstFacts>,
 	): Classification {
-		return new Classification(classifyEntries(entries, this.config, churn, astFacts));
+		return new Classification(
+			classifyEntries(entries, this.config, churn, astFacts, this.files.reader()),
+		);
 	}
 
 	/** Executa o diff e classifica os arquivos entre `base` e `head`. */
@@ -36,6 +42,8 @@ export class FileClassifier {
 		diff?: DiffSource,
 		astFacts?: ReadonlyMap<string, AstFacts>,
 	): Classification {
-		return new Classification(classifyRange(base, head, this.config, diff, astFacts));
+		return new Classification(
+			classifyRange(base, head, this.config, diff, astFacts, this.files.reader()),
+		);
 	}
 }
