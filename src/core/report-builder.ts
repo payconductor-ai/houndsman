@@ -9,6 +9,7 @@
 
 import { anchorContentKey, buildAnchor } from "./finding-anchor";
 import {
+	declaredFilePath,
 	isDeclaredRule,
 	isDistinctAnchor,
 	isNearDuplicate,
@@ -17,6 +18,12 @@ import {
 	outweighs,
 } from "./finding-identity";
 import { SEVERITY_ORDER, type Severity, severityRank } from "./types";
+
+/**
+ * Entrada de `skipped` com motivo legível (`arquivo (budget)`, `arquivo — X`).
+ * Sem motivo, o arquivo não conta como cobertura declarada.
+ */
+const SKIPPED_WITH_REASON = /\(\s*[^)]+\)\s*$|\s(?:—|–|-|:)\s*\S/;
 
 /** Origem do finding: regra explícita, consistência lógica ou domínio. */
 export type FindingBasis = "rule" | "logic" | "domain";
@@ -59,7 +66,13 @@ export type Finding = {
 export type WatchdogReport = {
 	watchdogId: string;
 	reviewedFiles: string[];
+	/** Arquivos pulados **com motivo** (`arquivo (motivo)`), contam na cobertura. */
 	skipped: string[];
+	/**
+	 * Entradas de `skipped` sem motivo — não contam como cobertura declarada.
+	 * Um arquivo "pulado" sem razão é lacuna, não declaração.
+	 */
+	skippedWithoutReason?: string[];
 	findings: Finding[];
 };
 
@@ -347,15 +360,29 @@ export function parseWatchdogReport(
 			: [];
 
 	// `skipped` pode vir como `"arquivo (motivo)"` ou como objeto
-	// (`{ file, reason }`). O motivo é preservado para leitura humana; a
-	// cobertura extrai o caminho com `declaredFilePath`.
+	// (`{ file, reason }`). Só entra na cobertura **com motivo**: arquivo pulado
+	// sem razão é lacuna disfarçada (o watchdog "declarou" não ter olhado).
+	const withoutReason: string[] = [];
 	const skippedPaths = (value: unknown): string[] => {
 		if (!Array.isArray(value)) return [];
 		const result: string[] = [];
+		const markMissingReason = (path: string): void => {
+			withoutReason.push(path);
+			onCoerce({
+				file: path,
+				field: "skipped",
+				reason: "sem motivo: não conta como cobertura",
+			});
+		};
 		for (const item of value) {
 			if (typeof item === "string") {
-				const path = normalizeFindingPath(item);
-				if (path) result.push(path);
+				const path = declaredFilePath(item);
+				if (!path) continue;
+				if (!SKIPPED_WITH_REASON.test(item)) {
+					markMissingReason(path);
+					continue;
+				}
+				result.push(normalizeFindingPath(item));
 				continue;
 			}
 			if (typeof item !== "object" || item === null) continue;
@@ -364,7 +391,11 @@ export function parseWatchdogReport(
 			if (!file) continue;
 			const reason = textOf(record.reason) ?? textOf(record.motivo);
 			const path = normalizeFindingPath(file);
-			result.push(reason ? `${path} (${reason})` : path);
+			if (!reason) {
+				markMissingReason(path);
+				continue;
+			}
+			result.push(`${path} (${reason})`);
 		}
 		return result;
 	};
@@ -373,6 +404,7 @@ export function parseWatchdogReport(
 		watchdogId: obj.watchdogId,
 		reviewedFiles: paths(obj.reviewedFiles),
 		skipped: skippedPaths(obj.skipped),
+		...(withoutReason.length > 0 ? { skippedWithoutReason: withoutReason } : {}),
 		findings,
 	};
 }
@@ -413,12 +445,23 @@ export function parseContextSummary(raw: unknown): ContextSummary | null {
 	return { available: true, source, objective, motivation, changeSummary };
 }
 
+/** Uma fusão do dedupe (quem sumiu e em quem). */
+export type DedupeMerge = {
+	watchdogId: string;
+	file: string;
+	rule: string;
+	/** Achado que absorveu a ocorrência (`regra` no arquivo). */
+	mergedInto: string;
+};
+
 /** Duplicatas colapsadas por camada (diagnóstico do `--finalize`). */
 export type DedupeStats = {
 	/** Mesmo arquivo + mesma regra (a linha é cache, não identidade). */
 	collapsedByRule: number;
 	/** Mesmo trecho ancorado descrito por dois achados emergentes. */
 	collapsedByAnchor: number;
+	/** Detalhe auditável de cada fusão (vai para `manifest.ingestion.dropped`). */
+	merged?: DedupeMerge[];
 };
 
 /** Opções do dedupe. */
@@ -531,7 +574,11 @@ export function dedupeFindingsWithStats(
 	reports: readonly WatchdogReport[],
 	options: DedupeOptions = {},
 ): DedupeResult {
-	const stats: DedupeStats = { collapsedByRule: 0, collapsedByAnchor: 0 };
+	const stats: DedupeStats = {
+		collapsedByRule: 0,
+		collapsedByAnchor: 0,
+		merged: [],
+	};
 
 	const byRule = new Map<string, MergedFinding>();
 	for (const report of reports) {
@@ -545,6 +592,12 @@ export function dedupeFindingsWithStats(
 			}
 			byRule.set(key, mergeDuplicate(existing, current));
 			stats.collapsedByRule++;
+			stats.merged?.push({
+				watchdogId: report.watchdogId,
+				file: finding.file,
+				rule: finding.rule,
+				mergedInto: `${existing.rule} (${existing.file})`,
+			});
 		}
 	}
 
@@ -573,6 +626,12 @@ export function dedupeFindingsWithStats(
 		}
 		grouped[index] = mergeDuplicate(existing, finding);
 		stats.collapsedByAnchor++;
+		stats.merged?.push({
+			watchdogId: finding.watchdogs[0] ?? "?",
+			file: finding.file,
+			rule: finding.rule,
+			mergedInto: `${existing.rule} (${existing.file})`,
+		});
 	}
 
 	return { findings: sortFindings(grouped), stats };

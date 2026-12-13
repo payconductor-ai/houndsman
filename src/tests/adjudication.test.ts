@@ -99,6 +99,53 @@ describe("adjudicateReports — sanidade do finding", () => {
 		);
 		expect(result.rejected[0]?.reason).toBe("filtro-sem-prova");
 	});
+
+	test("'o valor nunca é gravado' exige o caminho de escrita, não o default", () => {
+		const content = [
+			"linha 1",
+			"linha 2",
+			"linha 3",
+			"linha 4",
+			"linha 5",
+			"linha 6",
+			"linha 7",
+			"linha 8",
+			"linha 9",
+			"linha 10",
+			"insert into orders (status) values ('Scheduled');",
+			"linha 12",
+		].join("\n");
+		const claim =
+			"orders nunca recebe ChargeStatus.Scheduled — o default do schema é Pending.";
+		const semProva = finding({ line: 11, message: claim });
+		const soDefault = finding({ line: 11, message: claim, evidence: "linha 11" });
+		const comProva = finding({
+			line: 11,
+			message: claim,
+			evidence: "insert into orders",
+		});
+		const result = adjudicateReports([report([semProva, soDefault, comProva])], {
+			...options(),
+			readFile: () => content,
+		});
+		expect(result.rejected.map((item) => item.reason)).toEqual([
+			"ausencia-sem-prova",
+			"ausencia-sem-prova",
+		]);
+		expect(result.reports[0]?.findings).toEqual([comProva]);
+	});
+
+	test("'array vazio deriva X' exige o trecho da ordem das regras", () => {
+		const claim =
+			"Com array vazio, every() retorna true e a order sem charges vira Scheduled.";
+		const semProva = finding({ line: 11, message: claim });
+		const comProva = finding({ line: 11, message: claim, evidence: "linha 11" });
+		const result = adjudicateReports([report([semProva, comProva])], options());
+		expect(result.rejected.map((item) => item.reason)).toEqual([
+			"premissa-sem-prova",
+		]);
+		expect(result.reports[0]?.findings).toEqual([comProva]);
+	});
 });
 
 describe("adjudicateReports — escopo", () => {

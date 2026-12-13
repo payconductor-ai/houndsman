@@ -155,6 +155,21 @@ describe("dedupeFindings", () => {
 		expect(findings[0].line).toBe(2);
 		expect(stats.collapsedByRule).toBe(2);
 		expect(stats.collapsedByAnchor).toBe(0);
+		// Rastro auditável: cada colapso aponta em quem foi fundido.
+		expect(stats.merged).toEqual([
+			{
+				watchdogId: "beta",
+				file: "src/pay.ts",
+				rule: "Evitar console.log",
+				mergedInto: "Evitar console.log (src/pay.ts)",
+			},
+			{
+				watchdogId: "beta",
+				file: "./src/pay.ts",
+				rule: "Evitar console.log",
+				mergedInto: "Evitar console.log (src/pay.ts)",
+			},
+		]);
 	});
 
 	test("texto de regra reescrito entre watchdogs casa", () => {

@@ -22,7 +22,8 @@ export type AdjudicationReason =
 	| "evidencia-ausente"
 	| "veredito-positivo"
 	| "ausencia-sem-prova"
-	| "filtro-sem-prova";
+	| "filtro-sem-prova"
+	| "premissa-sem-prova";
 
 /** Achado descartado, com o motivo e o detalhe auditável. */
 export type AdjudicationRejection = {
@@ -64,6 +65,21 @@ const POSITIVE_VERDICT =
 const ABSENCE_CLAIM =
 	/\b(?:nao existe|nao ha|nenhum|nenhuma|sem script|nao encontrad[oa])\b/;
 
+/**
+ * Afirmação sobre o **caminho de escrita** ("nunca recebe X", "nunca é
+ * gravado"). Exige citar o `insert`/`update` que produz o valor — o default do
+ * schema não prova nada (a coluna pode ser preenchida na criação).
+ */
+const WRITE_CLAIM =
+	/\b(?:nunca|jamais)\s+(?:recebe|grava|e\s+gravad[oa]|atribui|preenche|seta|assume|persiste)\b/;
+
+/** Marca de caminho de escrita na evidência (`insert`, `update`, `upsert`…). */
+const WRITE_EVIDENCE = /\b(?:insert|update|upsert|set|values|create|on\s+conflict)\b/i;
+
+/** Afirmação que depende de array/lista vazia (`every([])`, `some([])`). */
+const EMPTY_AGGREGATE_CLAIM =
+	/\b(?:array|lista|colecao|conjunto)\s+vazi[oa]\b|\b(?:every|some)\s*\(\s*\)/;
+
 /** Afirmação de que um filtro/consulta nunca casa. */
 const FILTER_CLAIM =
 	/\b(?:nunca\s+(?:casa|exclui|retorna|considera)|filtro\s+.*\bnunca\b|where\s+.*\bnunca\b)/;
@@ -96,15 +112,34 @@ function positiveVerdictRejection(
 }
 
 /**
- * Afirmação de ausência/filtro sem prova literal. Uma busca ("não existe X") ou
- * um "o filtro nunca casa" precisa citar o trecho/comando que sustenta a
- * conclusão — caso contrário é inferência, não achado.
+ * Afirmação de ausência/filtro/premissa sem a prova correspondente.
+ *
+ * - "não existe X" / "o filtro nunca casa" → precisa do trecho/busca;
+ * - "nunca recebe/grava X" → precisa do `insert`/`update` que escreve o valor;
+ * - "array vazio deriva Y" → precisa do trecho que mostra a ordem/`case`.
  */
 function claimRejection(
 	finding: Finding,
 ): { reason: AdjudicationReason; detail?: string } | undefined {
-	if (hasEvidence(finding)) return undefined;
 	const text = claimText(finding);
+	const evidence = finding.evidence ?? "";
+	const hasProof = hasEvidence(finding);
+	if (WRITE_CLAIM.test(text)) {
+		if (!hasProof || !WRITE_EVIDENCE.test(evidence)) {
+			return {
+				reason: "ausencia-sem-prova",
+				detail: "afirmação de que o valor nunca é escrito exige a evidência do caminho de escrita (insert/update)",
+			};
+		}
+		return undefined;
+	}
+	if (EMPTY_AGGREGATE_CLAIM.test(text) && !hasProof) {
+		return {
+			reason: "premissa-sem-prova",
+			detail: "afirmação sobre array/lista vazia exige o trecho que mostra a ordem das regras/ramificações",
+		};
+	}
+	if (hasProof) return undefined;
 	if (ABSENCE_CLAIM.test(text)) {
 		return {
 			reason: "ausencia-sem-prova",
@@ -247,6 +282,8 @@ function reasonLabel(reason: AdjudicationReason, count: number): string {
 			return `${count} de ausência sem prova`;
 		case "filtro-sem-prova":
 			return `${count} de filtro sem prova`;
+		case "premissa-sem-prova":
+			return `${count} com premissa sem prova`;
 	}
 }
 

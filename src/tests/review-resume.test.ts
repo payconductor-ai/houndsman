@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { summarizeDomains } from "../core/engine/finalize-pipeline";
+import { allowedSkipped, summarizeDomains } from "../core/engine/finalize-pipeline";
 import {
 	RESUME_MAX_CHARS,
 	type ResumeClassification,
@@ -185,6 +185,15 @@ describe("renderReviewResume", () => {
 		// O corte acontece no texto narrativo; tabelas e conclusão seguem inteiras.
 		expect(md).toContain("\n…");
 		expect(md).toContain("## Conclusão");
+	});
+});
+
+describe("allowedSkipped", () => {
+	test("20% do escopo com piso de 3", () => {
+		expect(allowedSkipped(0)).toBe(3);
+		expect(allowedSkipped(10)).toBe(3);
+		expect(allowedSkipped(36)).toBe(8);
+		expect(allowedSkipped(100)).toBe(20);
 	});
 });
 

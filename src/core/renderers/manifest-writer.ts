@@ -63,6 +63,8 @@ export type ManifestDropped = {
 	line?: number;
 	reason: string;
 	detail?: string;
+	/** Achado que absorveu este item (dedupe): `regra (arquivo)`. */
+	mergedInto?: string;
 };
 
 /** Cobertura efetiva de um watchdog (mesma expectativa do brief). */
@@ -84,8 +86,12 @@ export type ManifestIngest = {
 	persisted?: number;
 	/** Descartes (adjudicação/ingestão) com motivo. */
 	dropped?: ManifestDropped[];
-	/** Colapsos do dedupe. */
-	dedupe?: { collapsedByRule: number; collapsedByAnchor: number };
+	/** Colapsos do dedupe (com o detalhe de cada fusão). */
+	dedupe?: {
+		collapsedByRule: number;
+		collapsedByAnchor: number;
+		merged?: { watchdogId: string; file: string; rule: string; mergedInto: string }[];
+	};
 	/** Cobertura por watchdog (arquivos do brief vs declarados). */
 	coverage?: ManifestCoverage[];
 };

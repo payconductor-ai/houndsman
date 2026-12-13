@@ -282,6 +282,19 @@ describe("buildComparison", () => {
 		const markdown = renderComparison(buildComparison(left, right));
 		expect(markdown).toContain("| Custo / arquivo revisado | $0.03 | $0.05 | — |");
 	});
+
+	test("mostra rendimento por arquivo revisado", () => {
+		const left: ReviewSnapshot = {
+			...snapshot("A", [finding("f1"), finding("f2")]),
+			coverage: { watchdogs: 1, files: 10, overflow: 0 },
+		};
+		const right: ReviewSnapshot = {
+			...snapshot("B", [finding("f3")]),
+			coverage: { watchdogs: 1, files: 20, overflow: 0 },
+		};
+		const markdown = renderComparison(buildComparison(left, right));
+		expect(markdown).toContain("| Achados / 10 revisados | 2.00 | 0.50 | — |");
+	});
 });
 
 describe("--variant", () => {

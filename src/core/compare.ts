@@ -305,6 +305,15 @@ function formatCost(value: number | undefined): string {
 }
 
 /**
+ * Rendimento por arquivo revisado — a métrica que impede ler queda de custo
+ * como ganho quando a profundidade da revisão também caiu.
+ */
+function findingsPer10(findings: number, reviewed: number | undefined): string {
+	if (reviewed === undefined || !Number.isFinite(reviewed) || reviewed <= 0) return "—";
+	return ((findings / reviewed) * 10).toFixed(2);
+}
+
+/**
  * Custo por arquivo revisado — a métrica que impede ler queda de custo como
  * ganho quando a cobertura também caiu.
  */
@@ -424,6 +433,17 @@ export function renderComparison(comparison: ReviewComparison): string {
 			"Cobertura (arquivos)",
 			String(a.coverage.files),
 			String(b.coverage.files),
+		),
+		metricRow(
+			"Achados / 10 revisados",
+			findingsPer10(
+				a.findings.length,
+				a.harness?.reviewedFiles ?? a.coverage.files,
+			),
+			findingsPer10(
+				b.findings.length,
+				b.harness?.reviewedFiles ?? b.coverage.files,
+			),
 		),
 		metricRow(
 			"Watchdogs",

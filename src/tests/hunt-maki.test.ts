@@ -328,6 +328,8 @@ describe("HuntRunner", () => {
 			expect(report.totals.done).toBe(2);
 			expect(report.totals.failed).toBe(0);
 			expect(report.totals.findings).toBe(2);
+			expect(report.totals.reviewedFiles).toBe(2);
+			expect(report.totals.findingsPer10Reviewed).toBe(10);
 			expect(report.totals.costUsd).toBeCloseTo(0.02);
 			expect(report.totals.totalTokens).toBe(200);
 			expect(staging.work.readFindings(["alpha", "beta"]).pending).toEqual([]);

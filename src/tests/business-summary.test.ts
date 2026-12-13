@@ -210,6 +210,7 @@ describe("renderBusinessLines", () => {
 					text: "Envio em fire-and-forget",
 					rationale: "latência do webhook",
 					provenance: "declared",
+					files: ["src/alpha/a.ts"],
 				},
 			],
 		});
@@ -220,11 +221,40 @@ describe("renderBusinessLines", () => {
 		expect(lines).toContain("- Envio em fire-and-forget — latência do webhook");
 	});
 
+	test("generalização sem arquivos vira hipótese do código", () => {
+		const summary = parseBusinessSummary({
+			intent: "Entregar o split",
+			decisions: [
+				{ text: "Todas as queries usam o mesmo filtro", provenance: "declared" },
+			],
+		});
+		const lines = summary ? renderBusinessLines(summary).join("\n") : "";
+		expect(lines).toContain(
+			"**Hipóteses do código (confirmar — não suprimem achado):**",
+		);
+		expect(lines).not.toContain("**Decisões declaradas (não são achados):**");
+	});
+
+	test("decisão global é contexto e não suprime achado pontual", () => {
+		const summary = parseBusinessSummary({
+			intent: "Entregar o split",
+			decisions: [{ text: "Migration gerada pelo CI", provenance: "declared" }],
+		});
+		const lines = summary ? renderBusinessLines(summary).join("\n") : "";
+		expect(lines).toContain("**Contexto do autor (não suprime achado pontual):**");
+		expect(lines).not.toContain("**Decisões declaradas (não são achados):**");
+	});
+
 	test("separar hipótese de decisão comprovada", () => {
 		const summary = parseBusinessSummary({
 			intent: "Entregar o split",
 			decisions: [
-				{ text: "Retry ausente", provenance: "verified", evidence: "src/a.ts:9" },
+				{
+					text: "Retry ausente",
+					provenance: "verified",
+					evidence: "src/a.ts:9",
+					files: ["src/a.ts"],
+				},
 				{ text: "Cancelamento antecipado é intencional" },
 			],
 		});

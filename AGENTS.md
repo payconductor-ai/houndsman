@@ -182,7 +182,18 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
 - **Decisão só suprime com proveniência.** Cada item de `decisions` carrega `provenance`:
   `declared` (autor/descrição), `verified` (exige `evidence`) ou `inferred` (dedução do
   código). `inferred` — e `verified` sem prova, rebaixado no parse — é renderizado como
-  hipótese a confirmar e **não** suprime achado.
+  hipótese a confirmar e **não** suprime achado. Decisão **sem `files`** é contexto do autor
+  (não cobre achado pontual), e generalização ("todas", "sempre", "nunca") sem lista vira
+  hipótese.
+- **`skipped` exige motivo e tem teto.** Arquivo em `skipped` sem motivo não conta como
+  cobertura (`skippedWithoutReason` no relatório) e o finalize limita `skipped` a 20% do
+  escopo por watchdog **e por grupo** (`MAX_SKIPPED_RATIO`, piso 3) — acima disso a run fica
+  `incomplete` e não fecha `review_done`. Sem isso o gate era contornado declarando "não
+  olhei" em massa.
+- **Emergente que descreve uma regra herda o `ruleId`.** `core/rule-attribution.ts` casa o
+  texto do achado com **uma única** regra do próprio watchdog (≥6 tokens significativos, ≥60%
+  de sobreposição) e passa `basis: "rule"` — a severidade volta a vir do catálogo e o dedupe
+  usa a mesma identidade. Empate entre duas regras não atribui.
 - **Composition root:** `HoundsmanEngine` injeta a config e os colaboradores (`GitRepository`,
   `FileClassifier`, `Verifier`, `FixBatchBuilder`). Pipelines não instanciam dependências
   diretamente; a CLI só conhece `Command`/`CommandRegistry`.
@@ -228,7 +239,11 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
 - **Severidade é derivada, não escolhida.** Finding de regra usa a severidade declarada em
   `Rule.severity` (o motor sobrescreve o valor emitido e avisa a divergência); emergente usa
   `impactClass` (`flow-break`/`contract-drift`/`degradation`/`cosmetic`) mapeado em
-  `core/severity.ts`. Nunca volte a aceitar severidade livre para finding de regra.- **Env é fonte única e prefixado.** Chaves de integração usam `HOUNDSMAN_`
+  `core/severity.ts`. Nunca volte a aceitar severidade livre para finding de regra.
+- **Premissa exige prova.** `core/adjudication.ts` descarta “o valor nunca é
+  gravado/recebido” sem evidência do **caminho de escrita** (`insert`/`update`; o default do
+  schema não prova) e “array/lista vazia deriva X” sem o trecho da ordem das regras. Achado de
+  comportamento pré-existente só vale se o diff alterar a regra.- **Env é fonte única e prefixado.** Chaves de integração usam `HOUNDSMAN_`
   (`HOUNDSMAN_DEEP_SEEK_API_KEY`, `HOUNDSMAN_OPENAI_API_KEY`,
   `HOUNDSMAN_ANTHROPIC_API_KEY`, `HOUNDSMAN_TYPE_SAFE_API_KEY`, `HOUNDSMAN_HOME`).
   Só variáveis nativas do SO/CI (`LOCALAPPDATA`, `XDG_DATA_HOME`, `NO_COLOR`, `TERM`, `CI`)

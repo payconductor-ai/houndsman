@@ -31,7 +31,7 @@ import {
  * piso, mas a revisão começa entendendo o que a mudança deve entregar.
  */
 export const PROCEDURE: readonly string[] = [
-	"1. **RECONSTRUCT** — leia o recorte do *Modelo de intenção (negócio)* e diga para si mesmo o que a mudança DEVE entregar (fluxos, invariantes, contratos). Liste as **decisões declaradas** e as **hipóteses do código**: consequência de decisão comprovada não é achado; hipótese sem prova (seção `inferred`) não suprime nada. Sem modelo, derive do contexto da PR.",
+	"1. **RECONSTRUCT** — leia o recorte do *Modelo de intenção (negócio)* e diga para si mesmo o que a mudança DEVE entregar (fluxos, invariantes, contratos). Liste as **decisões declaradas** (com arquivos) e as **hipóteses do código**: consequência de decisão comprovada não é achado; decisão sem arquivos e hipótese sem prova não suprimem nada. Sem modelo, derive do contexto da PR.",
 	"2. **SCOPE** — os *Trechos alterados (diff)* já estão no brief: **não releia o arquivo inteiro** para vê-los. Trecho com o marcador `… [trecho truncado]` pode ser aberto, uma vez, para o restante.",
 	"3. **TRACE** — siga cada símbolo alterado até seus chamadores, adapters e tipos compartilhados **dentro do seu domínio** (use os importadores do AST), **dentro do orçamento de exploração** (seção acima). Priorize os arquivos de maior churn.",
 	"4. **GREP** — use as regras críticas/anti-padrões como heurística para localizar violações nas faixas alteradas, **dentro do orçamento**. Pare quando tiver a prova: repetir busca não aumenta certeza.",
@@ -423,10 +423,10 @@ function businessSection(args: WatchdogRenderArgs): string[] {
 		"## Modelo de intenção (negócio)",
 		"",
 		`> Fonte: ${BUSINESS_SOURCE_LABEL[business.source]}${canonical}. Use para saber o que a mudança **deve** entregar; não é achado.`,
-		"> Achado que for consequência direta de uma **decisão declarada** não é achado:",
-		"> no máximo vira `action`/`openQuestions`. **Hipótese do código** (sem prova) não",
-		"> suprime: se o comportamento parecer intencional mas não houver prova, reporte como",
-		"> `action` citando o que falta para confirmar.",
+		"> Achado que for consequência direta de uma **decisão declarada** (com arquivos) não é",
+		"> achado: no máximo vira `action`/`openQuestions`. Decisão **sem arquivos** é contexto do",
+		"> autor e não cobre achado pontual. **Hipótese do código** (sem prova) também não suprime:",
+		"> se o comportamento parecer intencional mas não houver prova, reporte como `action`",
 		"",
 	];
 	if (!isGeneral) {

@@ -13,6 +13,7 @@ import {
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { summarizeBusiness } from "../business-summary";
 import type { HoundsmanConfig } from "../config";
+import { MAX_SKIPPED_RATIO, MIN_SKIPPED_ALLOWANCE } from "../defaults";
 import { declaredFilePath, occurrenceKey } from "../finding-identity";
 import { buildStateFromFindings } from "../findings-state";
 import { syncResolvedThreads } from "../github-review";
@@ -33,6 +34,7 @@ import {
 	nearbyDuplicateGroups,
 	type WatchdogReport,
 } from "../report-builder";
+import { attributeEmergentRules } from "../rule-attribution";
 import { writeRunStatus } from "../run-status";
 import { systemClock } from "../services/clock";
 import { anchorReports, severityAnchoringMessages } from "../severity";
@@ -107,6 +109,24 @@ export function skippedInScope(
 function expectedFilesOf(selection: { files: string[]; skim?: string[] }): string[] {
 	return [...selection.files, ...(selection.skim ?? [])];
 }
+
+/**
+ * Teto de `skipped` para um escopo: 20% dos arquivos esperados, com piso de 3.
+ *
+ * Sem teto, `skipped` virou a válvula do gate: a run zera `undeclared`
+ * declarando "não olhei" em massa e a cobertura vira ficção.
+ */
+export function allowedSkipped(expected: number): number {
+	return Math.max(MIN_SKIPPED_ALLOWANCE, Math.ceil(expected * MAX_SKIPPED_RATIO));
+}
+
+/** Unidade de cobertura: um watchdog ou um grupo (`general.N`) do `general`. */
+export type CoverageUnit = {
+	id: string;
+	name: string;
+	expected: string[];
+	report: WatchdogReport;
+};
 
 /**
  * Une os relatórios dos grupos do `general` num único relatório do watchdog.
@@ -275,9 +295,23 @@ export class FinalizePipeline {
 		});
 		const adjudication = adjudicationMessage(adjudicated);
 		if (adjudication) messages.push(adjudication);
+		// Atribuição de regra: achado emergente que descreve uma regra declarada
+		// herda `ruleId` (e, com ele, a severidade do catálogo). Sem isso o mesmo
+		// defeito sai attention numa run e blocking na seguinte.
+		const attribution = attributeEmergentRules(adjudicated.reports, config);
+		if (attribution.attributed.length > 0) {
+			messages.push(
+				`Atribuição: ${attribution.attributed.length} achado(s) emergente(s) herdaram a regra declarada.`,
+			);
+		}
 		const coerced = [
 			...ingested.coerced,
 			...adjudicationCoercions(adjudicated.rejected),
+			...attribution.attributed.map((item) => ({
+				file: item.file,
+				field: "ruleId",
+				reason: `herdou a regra ${item.ruleId}`,
+			})),
 		];
 		if (ingested.coerced.length > 0) {
 			messages.push(
@@ -287,7 +321,7 @@ export class FinalizePipeline {
 		// Severidade é derivada (regra declarada ou classe de impacto), nunca a escolhida
 		// pelo watchdog: o mesmo código não pode sair `blocking` numa run e `attention`
 		// na seguinte. Divergências são corrigidas aqui e reportadas abaixo.
-		const anchored = anchorReports(adjudicated.reports, this.declaredRules());
+		const anchored = anchorReports(attribution.reports, this.declaredRules());
 		messages.push(...severityAnchoringMessages(anchored));
 		const reports = anchored.reports;
 		const jev = this.artifacts.candidates(config);
@@ -460,7 +494,10 @@ export class FinalizePipeline {
 				persisted: persistedFindings,
 				dropped: [
 					...ingested.coerced
-						.filter((item) => item.field === "finding")
+						.filter(
+							(item) =>
+								item.field === "finding" || item.field === "skipped",
+						)
 						.map((item) => ({
 							watchdogId: "?",
 							file: item.file,
@@ -474,6 +511,13 @@ export class FinalizePipeline {
 						line: item.line,
 						reason: item.reason,
 						detail: item.detail,
+					})),
+					...(deduped.stats.merged ?? []).map((item) => ({
+						watchdogId: item.watchdogId,
+						file: item.file,
+						rule: item.rule,
+						reason: "dedupe",
+						mergedInto: item.mergedInto,
 					})),
 				],
 				dedupe: deduped.stats,
@@ -518,40 +562,99 @@ export class FinalizePipeline {
 		messages.push("→ houndsman resume");
 
 		// Gate de cobertura: "faltam" são arquivos do brief que o watchdog não
-		// revisou nem declarou em `skipped`. Persistimos triagem/resumo para
-		// auditoria, mas não marcamos a run como `review_done`: o status continua
-		// `reviewing` para permitir retomar o watchdog e finalizar de novo.
-		const coverageGaps =
+		// revisou nem declarou em `skipped` **com motivo**. Além disso, `skipped`
+		// tem teto (20% do escopo): declarar "não olhei" em massa também é lacuna.
+		// Persistimos triagem/resumo para auditoria, mas não marcamos a run como
+		// `review_done`: o status continua `reviewing` para retomar e finalizar.
+		const coverageUnits: CoverageUnit[] =
 			selections.size > 0
-				? coverageDomains.filter((domain) => (domain.undeclaredFiles ?? 0) > 0)
+				? [
+						...mergedReports.map((report) => {
+							const selection = selections.get(report.watchdogId);
+							return {
+								id: report.watchdogId,
+								name: nameOf(report.watchdogId),
+								expected: selection
+									? expectedFilesOf(selection)
+									: (classification.watchdogs[report.watchdogId] ?? []),
+								report,
+							};
+						}),
+						// Grupos do `general`: cobertura é cobrada por grupo, senão um
+						// grupo pode pular tudo e se esconder na média do watchdog.
+						...manifestWatchdogs.flatMap((watchdog) =>
+							watchdog.chunks.flatMap((chunk) => {
+								const report = ingested.reports.find(
+									(item) => item.watchdogId === chunk.id,
+								);
+								if (!report) return [];
+								return [
+									{
+										id: chunk.id,
+										name: `${nameOf(watchdog.id)} (${chunk.id})`,
+										expected: [...chunk.files, ...chunk.skim],
+										report,
+									},
+								];
+							}),
+						),
+					]
 				: [];
-		if (coverageGaps.length > 0) {
-			const total = coverageGaps.reduce(
-				(sum, gap) => sum + (gap.undeclaredFiles ?? 0),
-				0,
-			);
-			const samples = reports.flatMap((report) => {
-				const selection = selections.get(report.watchdogId);
-				if (!selection) return [];
-				return unaccountedFiles(
-					report.reviewedFiles,
-					report.skipped,
-					expectedFilesOf(selection),
-				)
-					.slice(0, 3)
-					.map((file) => `${report.watchdogId}:${file}`);
-			});
-			const detail = coverageGaps
+
+		const missingUnits = coverageUnits
+			.map((unit) => ({
+				unit,
+				files: unaccountedFiles(
+					unit.report.reviewedFiles,
+					unit.report.skipped,
+					unit.expected,
+				),
+			}))
+			.filter((item) => item.files.length > 0);
+		if (missingUnits.length > 0) {
+			const total = missingUnits.reduce((sum, item) => sum + item.files.length, 0);
+			const detail = missingUnits
 				.slice(0, 6)
 				.map(
-					(gap) =>
-						`${gap.name} (${gap.reviewedFiles}/${gap.expectedFiles}, faltam ${gap.undeclaredFiles})`,
+					(item) =>
+						`${item.unit.name} (${item.unit.expected.length - item.files.length}/${item.unit.expected.length}, faltam ${item.files.length})`,
 				)
 				.join("; ");
+			const samples = missingUnits
+				.flatMap((item) =>
+					item.files.slice(0, 3).map((file) => `${item.unit.id}:${file}`),
+				)
+				.slice(0, 9);
 			const error =
 				`Cobertura incompleta: ${total} arquivo(s) do brief sem revisão declarada — ${detail}. ` +
 				`${samples.length > 0 ? `Exemplos: ${samples.join(", ")}. ` : ""}` +
 				"Revise esses arquivos (ou registre-os em `skipped` com motivo) e rode `--finalize` de novo.";
+			messages.push(error);
+			throw new Error(error);
+		}
+
+		const fragileUnits = coverageUnits
+			.map((unit) => ({
+				unit,
+				skipped: skippedInScope(
+					unit.report.reviewedFiles,
+					unit.report.skipped,
+					unit.expected,
+				),
+				allowed: allowedSkipped(unit.expected.length),
+			}))
+			.filter((item) => item.skipped > item.allowed);
+		if (fragileUnits.length > 0) {
+			const detail = fragileUnits
+				.slice(0, 6)
+				.map(
+					(item) =>
+						`${item.unit.name} (${item.skipped}/${item.unit.expected.length} declarados em \`skipped\`, teto ${item.allowed})`,
+				)
+				.join("; ");
+			const error =
+				`Cobertura frágil: ${detail}. ` +
+				"`skipped` só vale com motivo e dentro do teto — revise os arquivos em vez de declará-los fora do recorte.";
 			messages.push(error);
 			throw new Error(error);
 		}

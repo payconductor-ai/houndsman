@@ -93,6 +93,10 @@ export const BRIEF_SNIPPET_MIN_PER_FILE = 120;
 export const GENERAL_FLOW_MIN_FILES = 40;
 export const GENERAL_FLOW_MIN_LINES = 2_000;
 
+/** Cotas de `skipped` toleradas pelo finalize (fração do escopo e piso). */
+export const MAX_SKIPPED_RATIO = 0.2;
+export const MIN_SKIPPED_ALLOWANCE = 3;
+
 /** Arquivos do recorte de fluxo do `general` (tier "revisar", com patch). */
 export const GENERAL_FLOW_MAX_FILES = 15;
 

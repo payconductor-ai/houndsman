@@ -226,4 +226,67 @@ describe("general fatiado (prepare/finalize)", () => {
 			repo.cleanup();
 		}
 	}, 30_000);
+
+	test("skipped acima do teto também impede o review_done", async () => {
+		const repo = makeBigRepo();
+		const originalCwd = process.cwd();
+		const originalHome = process.env.HOUNDSMAN_HOME;
+		let storage: SQLiteStorageProvider | null = null;
+		try {
+			process.env.HOUNDSMAN_HOME = join(repo.cwd, ".home");
+			process.chdir(repo.cwd);
+			storage = new SQLiteStorageProvider(join(repo.cwd, "houndsman.db"));
+			const record = storage.getOrCreateReview({
+				repo: resolveRepoIdentity(),
+				branch: "main",
+				slug: "main",
+			});
+			const opts = {
+				...defaultOptions(),
+				base: repo.base,
+				head: "HEAD",
+				noJev: true,
+			};
+
+			let ctx = reviewContext(storage, record);
+			await prepare(ctx, fakeHoundsmanConfig, opts);
+			const chunks = ctx.work.readChunks<GeneralPlan>()?.chunks ?? [];
+
+			// Primeiro grupo declara quase tudo em `skipped` (com motivo, portanto
+			// `undeclared` fica 0): o teto de 20% é o que precisa barrar.
+			for (const [index, chunk] of chunks.entries()) {
+				const all = [...chunk.files, ...chunk.skim];
+				writeReport(ctx.work.findingFile(chunk.id), {
+					watchdogId: chunk.id,
+					reviewedFiles: index === 0 ? all.slice(0, 1) : all,
+					skipped:
+						index === 0 ? all.slice(1).map((file) => `${file} (budget)`) : [],
+					findings: [],
+				});
+			}
+			writeReport(ctx.work.findingFile("general"), {
+				watchdogId: "general",
+				reviewedFiles: [],
+				skipped: [],
+				findings: [],
+			});
+			writeReport(ctx.work.findingFile("alpha"), {
+				watchdogId: "alpha",
+				reviewedFiles: chunks.flatMap((chunk) => chunk.files),
+				skipped: [],
+				findings: [],
+			});
+
+			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
+			expect(() => finalize(ctx, fakeHoundsmanConfig, opts)).toThrow(
+				/Cobertura frágil/,
+			);
+			expect(storage.getReview(record.id)?.status).toBe("reviewing");
+		} finally {
+			process.env.HOUNDSMAN_HOME = originalHome;
+			process.chdir(originalCwd);
+			storage?.close();
+			repo.cleanup();
+		}
+	}, 30_000);
 });

@@ -61,7 +61,7 @@ describe("parseWatchdogReport — coerção", () => {
 				skipped: [
 					"src/a.ts (budget)",
 					{ file: "src/b.ts", reason: "truncated" },
-					{ path: "src/c.ts" },
+					"src/d.ts — fora do fluxo",
 				],
 				findings: [],
 			},
@@ -70,8 +70,27 @@ describe("parseWatchdogReport — coerção", () => {
 		expect(report?.skipped).toEqual([
 			"src/a.ts (budget)",
 			"src/b.ts (truncated)",
-			"src/c.ts",
+			"src/d.ts — fora do fluxo",
 		]);
+		expect(report?.skippedWithoutReason).toBeUndefined();
+	});
+
+	test("skip sem motivo não conta como cobertura", () => {
+		const coerced: { field: string; file: string; reason: string }[] = [];
+		const report = parseWatchdogReport(
+			{
+				watchdogId: "alpha",
+				reviewedFiles: [],
+				skipped: ["src/c.ts", { path: "src/e.ts" }],
+				findings: [],
+			},
+			"findings/alpha.json",
+			() => {},
+			(coercion) => coerced.push(coercion),
+		);
+		expect(report?.skipped).toEqual([]);
+		expect(report?.skippedWithoutReason).toEqual(["src/c.ts", "src/e.ts"]);
+		expect(coerced.map((item) => item.field)).toEqual(["skipped", "skipped"]);
 	});
 
 	test("descarta com aviso só quando não há como identificar o achado", () => {

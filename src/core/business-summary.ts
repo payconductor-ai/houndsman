@@ -444,16 +444,28 @@ export function parseBusinessSummary(
 						? truncate(entry.proof, 200)
 						: undefined;
 			const provenance = normalizeDecisionProvenance(entry.provenance);
+			const files = normalizeList(entry.files, MAX_FILES_PER_FLOW, 200);
+			const normalizedText = text
+				.normalize("NFD")
+				.replace(/[\u0300-\u036f]/g, "")
+				.toLowerCase();
+			// Generalização sem lista ("todas as queries", "sempre foi assim") não
+			// pode suprimir achado pontual: vira hipótese do código.
+			const overbroad =
+				(!files || files.length === 0) &&
+				/\b(?:todas?|todos?|sempre|nunca|qualquer|nenhum[ao]?)\b/.test(
+					normalizedText,
+				);
+			const decided =
+				provenance === "verified" && !evidence ? "inferred" : provenance;
 			decisions.push({
 				text: truncate(text, 240),
 				rationale:
 					typeof entry.rationale === "string"
 						? truncate(entry.rationale, 240)
 						: undefined,
-				files: normalizeList(entry.files, MAX_FILES_PER_FLOW, 200),
-				// `verified` sem prova é racionalização: rebaixa para hipótese.
-				provenance:
-					provenance === "verified" && !evidence ? "inferred" : provenance,
+				files,
+				provenance: overbroad ? "inferred" : decided,
 				evidence,
 			});
 			if (decisions.length >= MAX_DECISIONS) break;
@@ -507,10 +519,14 @@ export function renderBusinessLines(
 	}
 	const decisions = business.decisions ?? [];
 	const declared = decisions.filter((item) => item.provenance !== "inferred");
+	// Decisão sem `files` é contexto: vale como intenção da PR, não cobre achado
+	// em arquivo específico ("todas as queries" já suprimiu achado real).
+	const scoped = declared.filter((item) => (item.files?.length ?? 0) > 0);
+	const global = declared.filter((item) => (item.files?.length ?? 0) === 0);
 	const inferred = decisions.filter((item) => item.provenance === "inferred");
-	if (declared.length > 0) {
+	if (scoped.length > 0) {
 		lines.push("", "**Decisões declaradas (não são achados):**");
-		for (const decision of declared.slice(0, limits.decisions ?? 4)) {
+		for (const decision of scoped.slice(0, limits.decisions ?? 4)) {
 			const rationale = decision.rationale
 				? ` — ${truncate(decision.rationale, 200)}`
 				: "";
@@ -519,6 +535,15 @@ export function renderBusinessLines(
 					? ` (prova: ${truncate(decision.evidence, 160)})`
 					: "";
 			lines.push(`- ${truncate(decision.text, 240)}${rationale}${proof}`);
+		}
+	}
+	if (global.length > 0) {
+		lines.push("", "**Contexto do autor (não suprime achado pontual):**");
+		for (const decision of global.slice(0, limits.decisions ?? 4)) {
+			const rationale = decision.rationale
+				? ` — ${truncate(decision.rationale, 200)}`
+				: "";
+			lines.push(`- ${truncate(decision.text, 240)}${rationale}`);
 		}
 	}
 	if (inferred.length > 0) {

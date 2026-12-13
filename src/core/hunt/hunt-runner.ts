@@ -167,6 +167,13 @@ export type HuntTotals = {
 	done: number;
 	failed: number;
 	findings: number;
+	/** Arquivos declarados como revisados (soma dos watchdogs). */
+	reviewedFiles: number;
+	/**
+	 * Rendimento: achados por 10 arquivos revisados. Comparar só custo/cobertura
+	 * esconde a queda de profundidade (10 achados em 20 arquivos ≠ em 5).
+	 */
+	findingsPer10Reviewed: number;
 	costUsd: number;
 	inputTokens: number;
 	outputTokens: number;
@@ -1129,6 +1136,8 @@ function totalsOf(watchdogs: readonly HuntWatchdogResult[]): HuntTotals {
 		done: 0,
 		failed: 0,
 		findings: 0,
+		reviewedFiles: 0,
+		findingsPer10Reviewed: 0,
 		costUsd: 0,
 		inputTokens: 0,
 		outputTokens: 0,
@@ -1138,11 +1147,16 @@ function totalsOf(watchdogs: readonly HuntWatchdogResult[]): HuntTotals {
 		if (watchdog.status === "done") totals.done++;
 		else totals.failed++;
 		totals.findings += watchdog.findings;
+		totals.reviewedFiles += watchdog.reviewedFiles;
 		totals.costUsd += watchdog.costUsd ?? 0;
 		totals.inputTokens += watchdog.usage?.inputTokens ?? 0;
 		totals.outputTokens += watchdog.usage?.outputTokens ?? 0;
 		totals.totalTokens += watchdog.usage?.totalTokens ?? 0;
 	}
 	totals.costUsd = Number(totals.costUsd.toFixed(6));
+	totals.findingsPer10Reviewed =
+		totals.reviewedFiles > 0
+			? Number(((totals.findings / totals.reviewedFiles) * 10).toFixed(2))
+			: 0;
 	return totals;
 }

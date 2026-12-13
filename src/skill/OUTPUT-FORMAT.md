@@ -110,7 +110,8 @@ A severidade é **derivada**, não escolhida pelo watchdog:
   agrupe ocorrências idênticas (mesmo trecho + mesma regra) em um único item. O JSON precisa
   caber inteiro — relatório cortado perde achados.
 - `reviewedFiles ∪ skipped` deve cobrir **todo** o escopo do brief. O que não foi revisado
-  entra em `skipped` com o motivo (`budget`, `truncated`, `fora do fluxo`).
+  entra em `skipped` **com o motivo** (`budget`, `truncated`, `fora do fluxo`); entrada sem
+  motivo **não conta** como cobertura e há teto de 20% do escopo em `skipped`.
 - `file:line` sempre que possível; `evidence` quando o achado não é óbvio.
 - **Trecho truncado** (`… [trecho truncado]`): sem abrir o arquivo para ver o restante, não
   afirme violação sobre ele — reduza a `confidence` ou não reporte.
@@ -123,7 +124,13 @@ A severidade é **derivada**, não escolhida pelo watchdog:
 - **Ausência exige prova.** “não existe X”/“nenhum script” precisa de `evidence` com o
   trecho ou a busca que comprova — e, se o arquivo está no brief, leia antes de concluir.
 - **Filtro que nunca casa** exige citar o valor gravado no caminho de criação
-  (`insert`/`update`); inferir do `WHERE` não basta.
+  (`insert`/`update`); inferir do `WHERE` não basta. Vale o mesmo para **“o valor nunca é
+  gravado/recebido”**: o default do schema não prova nada — a coluna pode ser preenchida na
+  criação.
+- **Array/lista vazia** (`every([])`, `some([])`) só vira achado com o trecho que mostra a
+  ordem das regras/ramificações — a primeira regra que casa é que decide o resultado.
+- Achado de **comportamento pré-existente** só vale se o diff alterar a regra; o resto é
+  contexto, não regressão da PR.
 - Achado **sem linha** só quando for inerente à alteração (vira comentário de arquivo).
 - Não inventar achados — se não houver violação, o array fica vazio.
 

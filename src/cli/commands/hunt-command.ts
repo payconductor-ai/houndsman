@@ -246,7 +246,9 @@ export class HuntCommand implements Command {
 
 			context.logger.step(
 				`Harness: ${report.totals.done}/${report.totals.watchdogs} watchdog(s), ` +
-					`${report.totals.findings} finding(s), $${report.totals.costUsd.toFixed(4)}, ` +
+					`${report.totals.findings} finding(s) em ${report.totals.reviewedFiles} arquivo(s) revisado(s) ` +
+					`(${report.totals.findingsPer10Reviewed.toFixed(2)}/10), ` +
+					`$${report.totals.costUsd.toFixed(4)}, ` +
 					`${Math.round(report.durationMs / 1000)}s.`,
 			);
 			const checklistCost = report.watchdogs.reduce(
