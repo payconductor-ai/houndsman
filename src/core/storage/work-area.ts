@@ -13,6 +13,7 @@ import { type BusinessSummary, parseBusinessSummary } from "../business-summary"
 import {
 	BUSINESS_BRIEF_FILE,
 	BUSINESS_SUMMARY_FILE,
+	CHUNKS_FILE,
 	CONTEXT_BRIEF_FILE,
 	CONTEXT_FILE,
 	CONTEXT_SUMMARY_FILE,
@@ -142,6 +143,25 @@ export class ReviewWorkArea {
 	writeBrief(id: string, content: string): void {
 		mkdirSync(this.briefsDir, { recursive: true });
 		writeFileSync(this.briefFile(id), content);
+	}
+
+	/** Plano de grupos do `general` (`chunks.json`) — lido pelo runner e finalize. */
+	get chunksFile(): string {
+		return this.file(CHUNKS_FILE);
+	}
+
+	writeChunks(plan: unknown): void {
+		mkdirSync(this.root, { recursive: true });
+		writeFileSync(this.chunksFile, `${JSON.stringify(plan, null, 2)}\n`);
+	}
+
+	readChunks<T>(): T | null {
+		if (!existsSync(this.chunksFile)) return null;
+		try {
+			return JSON.parse(readFileSync(this.chunksFile, "utf8")) as T;
+		} catch {
+			return null;
+		}
 	}
 
 	/** Grava o relatório JSON de um watchdog (staging dos subagentes). */

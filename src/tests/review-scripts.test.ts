@@ -30,6 +30,7 @@ import {
 	selectByBudget,
 	sortByRisk,
 } from "../core/file-classifier";
+import { briefSkimFiles } from "../core/hunt/review-checks";
 import {
 	type JevCandidatesFile,
 	JevCandidatesStore,
@@ -956,6 +957,35 @@ describe("houndsman brief", () => {
 		expect(brief).toContain("+12/−3");
 		expect(brief).toContain("Fora do recorte");
 		expect(brief).toContain("src/alpha/skip.ts");
+	});
+
+	test("índice 'passar os olhos' pede declaração e sobrevive ao parse", () => {
+		const brief = renderBrief(alphaWatchdog, {
+			watchdogId: "alpha",
+			files: ["src/alpha/keep.ts"],
+			skim: [
+				{
+					file: "src/alpha/skim.ts",
+					additions: 4,
+					deletions: 1,
+					symbols: ["~run", "+helper"],
+				},
+			],
+			churn: {},
+			branch: "feature/x",
+			outputPath: "o.json",
+			outputFormatPath: OUTPUT_FORMAT,
+			docs: [],
+			statuses: {
+				"src/alpha/keep.ts": { status: "modified" },
+				"src/alpha/skim.ts": { status: "modified" },
+			},
+			deleted: [],
+		});
+		expect(brief).toContain("## Arquivos para passar os olhos (1)");
+		expect(brief).toContain("- `src/alpha/skim.ts` +4/−1 — ~run, +helper");
+		expect(brief).toContain("`skipped` (motivo)");
+		expect(briefSkimFiles(brief)).toEqual(["src/alpha/skim.ts"]);
 	});
 
 	test("hook custom de renderBrief é usado no lugar do default", () => {

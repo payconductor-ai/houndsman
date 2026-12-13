@@ -68,7 +68,8 @@ src/
 │   ├── ai/                  # camada genérica de IA (modelo, uso, schemas, features)
 │   ├── engine/              # HoundsmanEngine (composition root), ReviewSession,
 │   │                        # Prepare/FinalizePipeline, ReviewContext, RunArtifacts,
-│   │                        # ReviewScopeResolver, review-workspace, carry-over
+│   │                        # ReviewScopeResolver, review-workspace, carry-over,
+│   │                        # general-chunks (partição do general em grupos)
 │   ├── ast/                 # AST determinístico: parser wasm, símbolos, delta e impacto
 │   ├── domain/              # Watchdog, Classification, Diff, budget (regras puras)
 │   ├── services/            # GitRepository, GhClient, FileClassifier, Verifier,
@@ -153,6 +154,19 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   **rateado entre todos os arquivos** (metade igual, o resto por churn) e declara um
   **orçamento de exploração** (6 leituras/6 buscas por domínio; 10 leituras/12 buscas no
   `general`) — sem prova dentro dele, não há achado.
+- **O `general` cobre em dois tiers.** Acima de 40 arquivos/2.000 linhas, o recorte por fluxo
+  separa o que tem patch (até 15 arquivos e 900 linhas alteradas) do **índice "passar os
+  olhos"** (churn + símbolos, até 200 arquivos) — arquivo só vai para `skipped` quando nem o
+  índice cabe. Ambos os tiers entram na cobertura esperada: o watchdog declara cada arquivo em
+  `reviewedFiles` ou `skipped`, e o gate do finalize barra a run que silencia.
+- **PR muito grande fatia o `general` em grupos.** Acima de ~1.200 linhas (ou 215 arquivos) o
+  prepare particiona por **conectividade** (arquivo citado pelo mesmo fluxo → arestas de
+  import entre arquivos alterados → proximidade de caminho, `general-chunks.ts`), grava
+  `briefs/general.N.md` + `chunks.json` e um brief de reconciliação. Cada grupo tem relatório
+  próprio (`findings/general.N.json`); o finalize funde tudo num `general` só (cobertura =
+  união). A reconciliação lê apenas os digests dos grupos. Partição determinística (sem
+  embeddings) para `compare`/`golden` continuarem válidos; teto de 6 grupos, excedente vira
+  índice.
 - **Prioridade por caminho é config-driven.** Cada regra de `priorities` soma `bonus` (linhas de
   churn equivalentes) e/ou satura o churn com `maxRiskFromChurn` — risco =
   `min(churn, teto) + bonus`, aplicado em `sortByRisk`/`selectByBudget` e no recorte do `general`.

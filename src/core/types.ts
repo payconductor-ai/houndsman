@@ -116,6 +116,25 @@ export type WatchdogRenderCandidate = {
 };
 
 /** Dados que o renderer do brief recebe (sem dependência de runtime do jev/cli). */
+/** Arquivo do tier "passar os olhos": sem patch, só churn e símbolos alterados. */
+export type WatchdogSkimFile = {
+	file: string;
+	additions?: number;
+	deletions?: number;
+	/** Símbolos alterados (AST) — orienta qual arquivo abrir primeiro. */
+	symbols?: readonly string[];
+};
+
+/** Grupo do `general` quando a PR é grande demais para um brief só. */
+export type WatchdogChunkInfo = {
+	/** Id do brief/relatório (`general.2`). */
+	id: string;
+	index: number;
+	total: number;
+	/** Arquivos de outros grupos citados por import (contexto read-only). */
+	boundary?: readonly string[];
+};
+
 export type WatchdogRenderArgs = {
 	watchdogId: string;
 	files: readonly string[];
@@ -124,6 +143,13 @@ export type WatchdogRenderArgs = {
 	churn?: ChurnMap;
 	/** Arquivos do domínio fora do orçamento — NÃO revisar (registrar em `skipped`). */
 	overflow?: readonly string[];
+	/**
+	 * Arquivos sem patch no brief (índice compacto). Precisam ser declarados em
+	 * `reviewedFiles` ou `skipped`: cobertura silenciosa não conta.
+	 */
+	skim?: readonly WatchdogSkimFile[];
+	/** Grupo do `general` (presente só quando a PR foi fatiada em grupos). */
+	chunk?: WatchdogChunkInfo;
 	deleted: readonly string[];
 	branch: string;
 	outputPath: string;

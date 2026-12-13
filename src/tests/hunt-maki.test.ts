@@ -1208,3 +1208,108 @@ describe("SpawnMakiRunner (POSIX)", () => {
 		},
 	);
 });
+
+describe("maki — general fatiado", () => {
+	test("roda os grupos, a reconciliação e agrega num resultado só", async () => {
+		const staging = makeWork(["alpha"]);
+		try {
+			// Plano com dois grupos; a reconciliação usa o brief canônico `general`.
+			staging.work.writeChunks({
+				chunked: true,
+				totalFiles: 2,
+				changedLines: 1_400,
+				chunks: [
+					{
+						id: "general.1",
+						index: 1,
+						files: ["src/alpha/a.ts"],
+						skim: [],
+						overflow: [],
+						boundary: [],
+						changedLines: 700,
+					},
+					{
+						id: "general.2",
+						index: 2,
+						files: ["src/alpha/a.ts"],
+						skim: [],
+						overflow: [],
+						boundary: [],
+						changedLines: 700,
+					},
+				],
+			});
+			const domainSection =
+				"## Arquivos do seu domínio (1)\n\n- `src/alpha/a.ts`\n\n";
+			staging.work.writeBrief("general.1", `${domainSection}brief do grupo 1`);
+			staging.work.writeBrief("general.2", `${domainSection}brief do grupo 2`);
+			staging.work.writeBrief("general", "brief da reconciliação");
+
+			const calls: string[] = [];
+			const runner = new HuntRunner({
+				work: staging.work,
+				root: staging.root,
+				projectName: "Proj",
+				model: "deepseek/deepseek-v4-pro",
+				apiKeyEnv: "DEEPSEEK_API_KEY",
+				apiKey: "sk",
+				concurrency: 2,
+				timeoutMs: 10_000,
+				retries: 0,
+				checklist: false,
+				secondOpinion: false,
+				runner: {
+					run: async (request) => {
+						const id = request.prompt.includes("brief do grupo 1")
+							? "general.1"
+							: request.prompt.includes("brief do grupo 2")
+								? "general.2"
+								: request.prompt.includes("reconciliação")
+									? "general"
+									: "alpha";
+						calls.push(id);
+						return {
+							ok: true,
+							text: reportJson(id),
+							metrics: {
+								durationMs: 10,
+								costUsd: 0.01,
+								sessionId: `s-${id}`,
+								numTurns: 2,
+								usage: {
+									totalTokens: 100,
+									inputTokens: 60,
+									outputTokens: 40,
+								},
+							},
+							stderr: "",
+							exitCode: 0,
+						};
+					},
+				},
+			});
+
+			const report = await runner.run(["alpha", "general"]);
+			// Dois grupos + reconciliação + alpha; o `general` aparece uma vez.
+			expect(calls.filter((id) => id.startsWith("general")).sort()).toEqual([
+				"general",
+				"general.1",
+				"general.2",
+			]);
+			expect(report.totals.watchdogs).toBe(2);
+			expect(report.totals.findings).toBe(4);
+			const general = report.watchdogs.find(
+				(item) => item.watchdogId === "general",
+			);
+			expect(general?.findings).toBe(3);
+			expect(general?.status).toBe("done");
+			expect(general?.coverage?.total).toBe(2);
+			// Cada grupo grava o seu relatório; a reconciliação grava o canônico.
+			expect(existsSync(staging.work.findingFile("general.1"))).toBe(true);
+			expect(existsSync(staging.work.findingFile("general.2"))).toBe(true);
+			expect(existsSync(staging.work.findingFile("general"))).toBe(true);
+		} finally {
+			staging.cleanup();
+		}
+	});
+});

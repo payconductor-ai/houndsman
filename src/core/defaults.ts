@@ -88,16 +88,42 @@ export const BRIEF_SNIPPET_MIN_PER_FILE = 120;
  *
  * Em PRs grandes, 40 arquivos com ~800 chars cada viram amostragem: melhor ver
  * os arquivos que participam dos fluxos do modelo de intenção (com diff de
- * verdade) e declarar o resto em `skipped`.
+ * verdade) e passar os olhos no resto (índice compacto, cobertura declarada).
  */
 export const GENERAL_FLOW_MIN_FILES = 40;
 export const GENERAL_FLOW_MIN_LINES = 2_000;
 
-/** Arquivos do recorte de fluxo do `general`. */
+/** Arquivos do recorte de fluxo do `general` (tier "revisar", com patch). */
 export const GENERAL_FLOW_MAX_FILES = 15;
+
+/** Teto de linhas alteradas no tier "revisar" — o resto vira índice. */
+export const GENERAL_REVIEW_MAX_LINES = 900;
+
+/**
+ * Teto de arquivos no tier "passar os olhos" (índice sem patch).
+ *
+ * O índice existe para a cobertura ser honesta: arquivo que caberia em
+ * `skipped` silencioso passa a ser declarado como olhado ou pulado.
+ */
+export const GENERAL_SKIM_MAX_FILES = 200;
 
 /** Diff por arquivo no recorte de fluxo — profundidade em vez de cobertura. */
 export const GENERAL_FLOW_SNIPPET_CHARS_PER_FILE = 2_000;
+
+/**
+ * A partir daqui o `general` é **fatiado** em grupos de arquivos (chunks), cada
+ * um com seu brief e seu relatório; a reconciliação lê só os digests.
+ */
+export const GENERAL_CHUNK_MIN_LINES = 1_200;
+
+/** Teto de linhas alteradas por grupo (orçamento de patch do brief). */
+export const GENERAL_CHUNK_MAX_LINES = 700;
+
+/** Teto de arquivos com patch por grupo. */
+export const GENERAL_CHUNK_MAX_FILES = 20;
+
+/** Teto de grupos; o excedente entra como índice (`skim`) do grupo mais próximo. */
+export const GENERAL_MAX_CHUNKS = 6;
 
 /** Retentativas default quando a saída do watchdog é inválida. */
 export const DEFAULT_HUNT_RETRIES = 1;

@@ -115,11 +115,20 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
 - **Orçamento de exploração.** O brief declara o teto de leitura/busca do subagente
   (6/6 por domínio, 10 leituras/12 buscas no `general`). Sem prova dentro do brief + orçamento, não há
   achado — é o que impedia o `general` de gastar 10+ minutos rastreando a PR inteira.
-- **Recorte por fluxo do `general`.** Acima de **40 arquivos** ou **2.000 linhas alteradas**,
-  o `general` deixa de amostrar 40 arquivos (~800 chars cada) e passa a revisar os arquivos
-  citados pelos **fluxos do modelo de intenção** + os de maior churn, limitados a 15 com
-  diff de até 2k cada. O restante é declarado em `skipped` (`fora do fluxo`) — profundidade
-  nos arquivos que importam para a lógica, com a lacuna explícita.
+- **Recorte por fluxo do `general` (dois tiers).** Acima de **40 arquivos** ou **2.000
+  linhas alteradas**, o `general` deixa de amostrar 40 arquivos (~800 chars cada) e passa a
+  revisar os arquivos citados pelos **fluxos do modelo de intenção** + os de maior churn,
+  limitados a 15 arquivos e 900 linhas alteradas com diff de até 2k cada. O restante entra no
+  índice **“Arquivos para passar os olhos”** (até 200 arquivos, com churn e símbolos) e só vai
+  para `skipped` (`budget`) quando nem o índice cabe — o watchdog declara cada arquivo do
+  índice como olhado ou pulado.
+- **`general` fatiado em grupos.** Acima de ~1.200 linhas alteradas (ou 215 arquivos) o
+  prepare particiona o `general` por **conectividade** (`core/engine/general-chunks.ts`):
+  arquivos do mesmo fluxo, depois componentes ligados por import, depois proximidade de
+  caminho. Cada grupo (teto de 6) tem seu brief/relatório (`general.1`, `general.2`…, até 20
+  arquivos/700 linhas de patch) e uma **reconciliação** final lê os relatórios dos grupos para
+  achar o que só aparece entre eles. A partição é determinística (comparações A/B e `golden`
+  seguem válidas) e o excedente vira índice do grupo mais próximo.
 - **Prioridade por caminho (config-driven).** Cada regra tem `bonus` (promove; em linhas de churn
   equivalentes) e/ou `maxRiskFromChurn` (teto do churn considerado). O risco é
   `min(churn, teto) + bonus`:

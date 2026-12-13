@@ -110,7 +110,7 @@ mudanças antes de push.
 | 0. Contexto | `houndsman --pr` (via `gh`) | prepare | `context.json` + `context-brief.md` → `context-summary.json` (IA; sem IA, subagente) |
 | 1. Preparar | `houndsman` | skill | `classification.json` + `candidates.json` + `business-summary.json` + `briefs/` + `manifest.json` |
 | 1.5. Intenção | *(subagente)* | skill, só sem IA | `business-summary.json` enriquecido (`source: "reviewer"`) |
-| 2. Revisar | *(subagentes)* | skill (via `runSubagent`) | `findings/<watchdog>.json` (um por watchdog, incluindo `general`) |
+| 2. Revisar | *(subagentes)* | skill (via `runSubagent`) | `findings/<watchdog>.json` (um por watchdog; `general` pode ser `general.N` + reconciliação) |
 | 3. Finalizar | `houndsman --finalize` | skill | `review-resume.md` + triagem/status no storage |
 
 > Por que comandos separados? Entre o passo 1 e o 3 acontece trabalho de LLM (os subagentes).
@@ -217,13 +217,20 @@ arquivos da PR. Cada brief recebe no máximo `budgets.maxFilesPerBrief` arquivos
 **priorizados pelo maior churn**:
 
 - No **`general`**, acima de **40 arquivos** ou **2.000 linhas alteradas** o prepare aplica o
-  **recorte por fluxo**: até 15 arquivos (os citados pelos fluxos do modelo de intenção + os de
-  maior churn), com diff de até 2k por arquivo. O restante vai para **Fora do recorte** e deve
-  ser registrado em `skipped` (`fora do fluxo`). A tabela de cobertura do resumo mostra
-  `Revisados`, `Fora do recorte` e `Faltam` (sem declaração).
-- O excedente do orçamento vai para a seção **Fora do recorte (NÃO revisar)** do brief e o
-  watchdog deve registrá-lo em `skipped` — a tabela de **Cobertura** mostra o que ficou de fora
-  (nunca some silenciosamente).
+  **recorte por fluxo em dois tiers**: até 15 arquivos (os citados pelos fluxos do modelo de
+  intenção + os de maior churn) e **900 linhas alteradas** com diff completo; o restante entra
+  na seção **Arquivos para passar os olhos** (índice com churn e símbolos alterados, até 200
+  arquivos). Cada arquivo do índice precisa ser declarado em `reviewedFiles` (olhada) ou
+  `skipped` (motivo) — a tabela de cobertura mostra `Revisados`, `Skipped`, `Fora do recorte` e
+  `Faltam`.
+- Só o que não cabe nem no índice vai para **Fora do recorte (NÃO revisar)** e deve ser
+  registrado em `skipped` — a tabela de **Cobertura** mostra o que ficou de fora (nunca some
+  silenciosamente).
+- Acima de **~1.200 linhas alteradas** (ou **215 arquivos**) o `general` é **fatiado em
+  grupos** (`general.1`, `general.2`, …; teto de 6): cada grupo tem até 20 arquivos/700 linhas
+  de patch, o resto do grupo vira índice, e uma **reconciliação** (`briefs/general.md`) lê os
+  relatórios dos grupos para achar o que só aparece entre eles. Tudo continua no mesmo
+  `general` na triagem e na cobertura.
 - Isso mantém o contexto do subagente limitado mesmo num PR de 10k linhas com centenas de
   arquivos num único domínio.
 - Ajuste em `houndsman.config.ts`: `budgets: { maxFilesPerBrief: 60 }` e
@@ -307,6 +314,15 @@ menores se a plataforma recusar a concorrência.
 > (com todos os arquivos alterados). Ele audita o fluxo inteiro e emite `Lógica:`/`Domínio:`.
 > Nunca remova o brief dele da onda. Despache-o primeiro (é o mais longo).
 
+> **`general` fatiado (PR muito grande).** Acima de ~1.200 linhas alteradas (ou 215 arquivos)
+> o prepare grava **`briefs/general.1.md`, `general.2.md`, …** — um grupo por subagente, com
+> patch próprio e o índice "passar os olhos" do grupo — e **`briefs/general.md`**, que é a
+> **reconciliação**. Despache os grupos na primeira onda (em paralelo, como os demais) e a
+> reconciliação numa **segunda onda**, depois que os relatórios `findings/general.<n>.json`
+> existirem: ela lê só esses relatórios e reporta o que atravessa grupos (enum novo sem
+> consumidor, contrato criado num grupo e não honrado no outro). Cada grupo declara os seus
+> próprios `reviewedFiles`/`skipped`; a reconciliação devolve `"reviewedFiles": []`.
+
 
 > **Heartbeat:** antes de despachar cada onda, rode `houndsman status ping`. A UI usa esse
 > sinal (e não `updatedAt`) para saber que a execução está viva; sem ping por 10 min ela
@@ -347,12 +363,18 @@ Use como raiz de leitura o **Worktree:** indicado no brief (nunca o clone princi
 O brief já traz os trechos alterados (`## Trechos alterados (diff)`): comece por eles.
 Respeite o **Orçamento de exploração** do brief (6 leituras/6 buscas; `general`: 10 leituras/12 buscas):
 se a prova não estiver no brief nem nesse orçamento, **não é achado**.
-Em `reviewedFiles`, liste apenas arquivos do seu domínio (subconjunto do brief).
+Em `reviewedFiles`, liste apenas arquivos do seu domínio (subconjunto do brief), incluindo os
+do índice **Arquivos para passar os olhos** que você olhou; o resto vai em `skipped` com motivo.
 ```
 
 Cada subagente grava o `outputPath` indicado no brief (schema `.houndsman/core/skill/OUTPUT-FORMAT.md`).
 Sem achados → `"findings": []` (arquivo obrigatório). Arquivos na seção **Fora do recorte**
 não são lidos: registre-os em `skipped` com o motivo (`budget` ou `fora do fluxo`).
+
+> **`general` fatiado:** o brief do grupo (`general.1`, `general.2`, …) é um subagente
+> completo, com `watchdogId` igual ao id do grupo e saída em `findings/<grupo>.json`. A
+> reconciliação (`briefs/general.md`) só roda **depois** que todos os grupos gravaram: ela lê
+> esses relatórios e devolve o `general` canônico com o que atravessa grupos.
 
 **NUNCA enviar:** `git diff` completo · histórico de commits · arquivos de outros domínios ·
 o `business-summary.json` inteiro (o brief já traz o recorte do domínio) · `AGENTS.md` completo

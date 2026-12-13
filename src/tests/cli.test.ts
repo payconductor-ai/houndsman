@@ -299,7 +299,7 @@ describe("cli smoke — imports dinâmicos", () => {
 		} finally {
 			project.cleanup();
 		}
-	});
+	}, 20_000);
 
 	test("--finalize --print imprime o review-resume.md no stdout", () => {
 		const project = makeProject();

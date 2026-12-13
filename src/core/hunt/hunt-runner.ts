@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { type BusinessSummary, parseBusinessSummary } from "../business-summary";
+import type { GeneralPlan } from "../engine/general-chunks";
 import { declaredFilePath, occurrenceKey } from "../finding-identity";
 import {
 	type Finding,
@@ -40,6 +41,7 @@ import {
 	briefDomainFiles,
 	briefOverflowFiles,
 	briefRules,
+	briefSkimFiles,
 	businessScore,
 	type CheckCoverage,
 	chooseBusinessSummary,
@@ -233,7 +235,7 @@ export class HuntRunner {
 		// os demais watchdogs precisam do mesmo contrato do brief que receberam.
 		const businessModel = this.options.work.readBusinessSummary();
 		const watchdogs = await mapPool(activeIds, this.options.concurrency, (id) =>
-			this.runOne(id, businessModel),
+			this.runWatchdog(id, businessModel),
 		);
 		const finishedAt = systemClock();
 		const effective = this.options.work.readBusinessSummary();
@@ -330,6 +332,24 @@ export class HuntRunner {
 
 		this.emit({ type: "intent", status: "failed", error: lastError });
 		return existing?.source ?? "deterministic";
+	}
+
+	/**
+	 * Executa um watchdog. O `general` fatiado roda os grupos em paralelo e uma
+	 * reconciliação final (só digests), devolvendo um resultado agregado.
+	 */
+	private async runWatchdog(
+		watchdogId: string,
+		business: BusinessSummary | null,
+	): Promise<HuntWatchdogResult> {
+		if (watchdogId !== GENERAL_WATCHDOG_ID) return this.runOne(watchdogId, business);
+		const plan = this.options.work.readChunks<GeneralPlan>();
+		if (!plan?.chunked) return this.runOne(watchdogId, business);
+		const chunks = await mapPool(plan.chunks, this.options.concurrency, (chunk) =>
+			this.runOne(chunk.id, business),
+		);
+		const reconcile = await this.runOne(watchdogId, business);
+		return mergeChunkResults(watchdogId, [...chunks, reconcile]);
 	}
 
 	private async runOne(
@@ -821,8 +841,98 @@ export class HuntRunner {
 	}
 }
 
-/** Resultado de uma passada do brief (com retries internos). */
-type PassOutcome =
+/** Soma cobertura declarada de vários grupos (`undefined` quando nenhum mediu). */
+function sumCoverage(
+	items: readonly (CheckCoverage | undefined)[],
+): CheckCoverage | undefined {
+	const measured = items.filter((item): item is CheckCoverage => item !== undefined);
+	if (measured.length === 0) return undefined;
+	const total = {
+		expected: 0,
+		verified: 0,
+		missing: 0,
+		notApplicable: 0,
+		gaps: 0,
+	};
+	for (const item of measured) {
+		total.expected += item.expected;
+		total.verified += item.verified;
+		total.missing += item.missing;
+		total.notApplicable += item.notApplicable;
+		total.gaps += item.gaps;
+	}
+	return total;
+}
+
+/**
+ * Agrega os grupos do `general` (e a reconciliação) num resultado só.
+ *
+ * O runner trata cada grupo como um watchdog independente para ter checklist e
+ * retry de cobertura próprios; aqui os números voltam a ser do `general`, que é
+ * o que o manifesto, o resumo e o A/B enxergam.
+ */
+function mergeChunkResults(
+	watchdogId: string,
+	results: readonly HuntWatchdogResult[],
+): HuntWatchdogResult {
+	const sum = (pick: (item: HuntWatchdogResult) => number | undefined): number =>
+		results.reduce((total, item) => total + (pick(item) ?? 0), 0);
+	const failed = results.find((item) => item.status === "failed");
+	const coverage = results.reduce(
+		(total, item) => ({
+			total: total.total + (item.coverage?.total ?? 0),
+			reviewed: total.reviewed + (item.coverage?.reviewed ?? 0),
+			skipped: total.skipped + (item.coverage?.skipped ?? 0),
+			undeclared: total.undeclared + (item.coverage?.undeclared ?? 0),
+			outOfScope: total.outOfScope + (item.coverage?.outOfScope ?? 0),
+		}),
+		{ total: 0, reviewed: 0, skipped: 0, undeclared: 0, outOfScope: 0 },
+	);
+	const usage = results.reduce<MakiUsage>(
+		(total, item) => ({
+			inputTokens: (total.inputTokens ?? 0) + (item.usage?.inputTokens ?? 0),
+			outputTokens: (total.outputTokens ?? 0) + (item.usage?.outputTokens ?? 0),
+			totalTokens: (total.totalTokens ?? 0) + (item.usage?.totalTokens ?? 0),
+			cacheReadInputTokens:
+				(total.cacheReadInputTokens ?? 0) +
+				(item.usage?.cacheReadInputTokens ?? 0),
+		}),
+		{},
+	);
+	const checklist = results.reduce<HuntWatchdogResult["checklist"]>(
+		(found, item) => item.checklist ?? found,
+		undefined,
+	);
+	const secondOpinion = results.reduce<HuntWatchdogResult["secondOpinion"]>(
+		(found, item) => item.secondOpinion ?? found,
+		undefined,
+	);
+	const business = results.reduce<HuntWatchdogResult["business"]>(
+		(found, item) => item.business ?? found,
+		undefined,
+	);
+	return {
+		watchdogId,
+		status: failed ? "failed" : "done",
+		findings: sum((item) => item.findings),
+		reviewedFiles: sum((item) => item.reviewedFiles),
+		attempts: sum((item) => item.attempts),
+		durationMs: sum((item) => item.durationMs),
+		sessionId: results[results.length - 1]?.sessionId,
+		numTurns: sum((item) => item.numTurns),
+		costUsd: sum((item) => item.costUsd),
+		usage,
+		error: failed?.error,
+		checks: sumCoverage(results.map((item) => item.checks)),
+		rules: sumCoverage(results.map((item) => item.rules)),
+		checklist,
+		secondOpinion,
+		coverage: coverage.total > 0 ? coverage : undefined,
+		business,
+	};
+}
+
+/** Resultado de uma passada do brief (com retries internos). */ type PassOutcome =
 	| {
 			ok: true;
 			report: WatchdogReport;
@@ -891,7 +1001,7 @@ function coverageOf(
 	undeclaredFiles: string[];
 	outOfScope: number;
 } {
-	const domain = new Set(briefDomainFiles(brief));
+	const domain = new Set([...briefDomainFiles(brief), ...briefSkimFiles(brief)]);
 	const outOfScope = briefOverflowFiles(brief).length;
 	if (domain.size === 0) {
 		return {

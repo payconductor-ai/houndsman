@@ -57,6 +57,10 @@ export class RunArtifacts {
 	manifestWatchdogs(): {
 		id: string;
 		files: string[];
+		/** Arquivos do índice "passar os olhos" (sem patch, mas exigidos na cobertura). */
+		skim: string[];
+		/** Grupos do `general` (cada um com seu relatório próprio). */
+		chunks: { id: string; files: string[]; skim: string[]; overflow: number }[];
 		overflow: number;
 	}[] {
 		const artifact = this.storage.readArtifact(this.review.id, "manifest.json");
@@ -66,19 +70,41 @@ export class RunArtifacts {
 				watchdogs?: {
 					id?: unknown;
 					files?: unknown;
+					skim?: unknown;
+					chunks?: unknown;
 					overflow?: unknown;
 				}[];
 			};
+			const strings = (value: unknown): string[] =>
+				Array.isArray(value)
+					? value.filter((file): file is string => typeof file === "string")
+					: [];
 			return (parsed.watchdogs ?? []).flatMap((watchdog) => {
 				if (typeof watchdog.id !== "string") return [];
+				const chunks = Array.isArray(watchdog.chunks)
+					? watchdog.chunks.flatMap((chunk) => {
+							if (typeof chunk !== "object" || chunk === null) return [];
+							const entry = chunk as Record<string, unknown>;
+							if (typeof entry.id !== "string") return [];
+							return [
+								{
+									id: entry.id,
+									files: strings(entry.files),
+									skim: strings(entry.skim),
+									overflow:
+										typeof entry.overflow === "number"
+											? entry.overflow
+											: 0,
+								},
+							];
+						})
+					: [];
 				return [
 					{
 						id: watchdog.id,
-						files: Array.isArray(watchdog.files)
-							? watchdog.files.filter(
-									(file): file is string => typeof file === "string",
-								)
-							: [],
+						files: strings(watchdog.files),
+						skim: strings(watchdog.skim),
+						chunks,
 						overflow:
 							typeof watchdog.overflow === "number" ? watchdog.overflow : 0,
 					},

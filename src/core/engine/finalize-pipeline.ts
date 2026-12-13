@@ -103,24 +103,66 @@ export function skippedInScope(
 	).size;
 }
 
+/** Arquivos exigidos na cobertura de um recorte (tier com patch + índice). */
+function expectedFilesOf(selection: { files: string[]; skim?: string[] }): string[] {
+	return [...selection.files, ...(selection.skim ?? [])];
+}
+
+/**
+ * Une os relatórios dos grupos do `general` num único relatório do watchdog.
+ *
+ * Cada grupo grava o seu `findings/general.N.json`; a partir daqui o motor vê um
+ * `general` só (dedupe, severidade, custódia e cobertura são únicos).
+ */
+export function mergeChunkReports(
+	reports: readonly WatchdogReport[],
+	parentOf: ReadonlyMap<string, string>,
+): WatchdogReport[] {
+	if (parentOf.size === 0) return [...reports];
+	const byParent = new Map<string, WatchdogReport>();
+	const order: string[] = [];
+	for (const report of reports) {
+		const parent = parentOf.get(report.watchdogId) ?? report.watchdogId;
+		const current = byParent.get(parent);
+		if (!current) {
+			byParent.set(parent, {
+				watchdogId: parent,
+				reviewedFiles: [...report.reviewedFiles],
+				skipped: [...report.skipped],
+				findings: [...report.findings],
+			});
+			order.push(parent);
+			continue;
+		}
+		current.reviewedFiles.push(...report.reviewedFiles);
+		current.skipped.push(...report.skipped);
+		current.findings.push(...report.findings);
+	}
+	return order.map((id) => byParent.get(id) as WatchdogReport);
+}
+
 /**
  * Cobertura por domínio (achados × arquivos revisados/esperados) para a tabela
  * do resumo final. Não grava relatório por domínio: os achados vivem na triagem
  * (`findings`), que já é filtrável por watchdog na UI.
  */
-function summarizeDomains(
+export function summarizeDomains(
 	reports: readonly WatchdogReport[],
 	classification: RunClassification,
 	nameOf: (id: string) => string,
-	selections: ReadonlyMap<string, { files: string[]; overflow: number }> = new Map(),
+	selections: ReadonlyMap<
+		string,
+		{ files: string[]; skim?: string[]; overflow: number }
+	> = new Map(),
 ): ResumeDomain[] {
 	return reports
 		.map((report) => {
 			// A expectativa é o recorte que o brief realmente pediu — não a lista
 			// inteira do domínio. Sem isso, o resume contava 36 e o hunt 16.
 			const selection = selections.get(report.watchdogId);
-			const expected =
-				selection?.files ?? classification.watchdogs[report.watchdogId] ?? [];
+			const expected = selection
+				? expectedFilesOf(selection)
+				: (classification.watchdogs[report.watchdogId] ?? []);
 			const coverage = coverageOf(report.reviewedFiles, expected);
 			return {
 				id: report.watchdogId,
@@ -197,12 +239,21 @@ export class FinalizePipeline {
 		const readFile = ctx.files.cachedReader();
 
 		const messages: string[] = [];
-		const ingested = ctx.work.readFindings(activeIds);
+		// Grupos do `general`: cada um tem relatório próprio (`general.N`). A
+		// leitura/ingestão enxerga todos e o merge devolve um `general` só.
+		const manifestWatchdogs = this.artifacts.manifestWatchdogs();
+		const chunkParent = new Map<string, string>();
+		for (const watchdog of manifestWatchdogs) {
+			for (const chunk of watchdog.chunks) chunkParent.set(chunk.id, watchdog.id);
+		}
+		const reportIds = [...activeIds, ...chunkParent.keys()];
+		const ingested = ctx.work.readFindings(reportIds);
+		const mergedReports = mergeChunkReports(ingested.reports, chunkParent);
 		const { pending, warnings } = ingested;
 		messages.push(...warnings);
 		// Auditoria: o relatório bruto de cada watchdog fica no storage antes de
 		// qualquer descarte/dedupe (o staging é limpo no final do ciclo).
-		for (const id of activeIds) {
+		for (const id of reportIds) {
 			const raw = ctx.work.readFindingRaw(id);
 			if (raw === null) continue;
 			ctx.storage.writeArtifact(ctx.review.id, {
@@ -215,7 +266,7 @@ export class FinalizePipeline {
 		// escopo do diff ou no conteúdo atual do arquivo. O motivo vai para o
 		// manifesto (`ingestion.coerced`) — o descarte é auditável.
 		const project = new ProjectConfig(config);
-		const adjudicated = adjudicateReports(ingested.reports, {
+		const adjudicated = adjudicateReports(mergedReports, {
 			scope: classification.changedScope ?? {},
 			deleted: classification.deleted,
 			readFile,
@@ -249,12 +300,14 @@ export class FinalizePipeline {
 		// A expectativa de cobertura é o recorte gravado no manifesto do prepare
 		// (o mesmo que o subagente recebeu), não a lista inteira do domínio.
 		const selections = new Map(
-			this.artifacts
-				.manifestWatchdogs()
-				.map((watchdog) => [
-					watchdog.id,
-					{ files: watchdog.files, overflow: watchdog.overflow },
-				]),
+			manifestWatchdogs.map((watchdog) => [
+				watchdog.id,
+				{
+					files: watchdog.files,
+					skim: watchdog.skim,
+					overflow: watchdog.overflow,
+				},
+			]),
 		);
 		const coverageDomains = summarizeDomains(
 			reports,
@@ -386,7 +439,7 @@ export class FinalizePipeline {
 			nameOf,
 			selections,
 		);
-		const rawFindings = ingested.reports.reduce(
+		const rawFindings = mergedReports.reduce(
 			(sum, report) => sum + report.findings.length,
 			0,
 		);
@@ -483,7 +536,7 @@ export class FinalizePipeline {
 				return unaccountedFiles(
 					report.reviewedFiles,
 					report.skipped,
-					selection.files,
+					expectedFilesOf(selection),
 				)
 					.slice(0, 3)
 					.map((file) => `${report.watchdogId}:${file}`);

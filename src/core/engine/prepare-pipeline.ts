@@ -20,6 +20,7 @@ import type { BriefPlan } from "../ai/schemas";
 import { assetPath, OUTPUT_FORMAT_FILE } from "../assets";
 import type { AstService } from "../ast/service";
 import type { AstAnalysis, AstFileBrief, AstImpact } from "../ast/types";
+import { renderReconcileBrief } from "../brief";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import {
 	type BusinessInput,
@@ -47,6 +48,8 @@ import {
 	GENERAL_FLOW_MIN_FILES,
 	GENERAL_FLOW_MIN_LINES,
 	GENERAL_FLOW_SNIPPET_CHARS_PER_FILE,
+	GENERAL_REVIEW_MAX_LINES,
+	GENERAL_SKIM_MAX_FILES,
 } from "../defaults";
 import type { DiffSource } from "../diff-source";
 import { discoverDocs } from "../doc-discoverer";
@@ -84,8 +87,14 @@ import { writeRunStatus } from "../run-status";
 import { systemClock } from "../services/clock";
 import { FileClassifier } from "../services/file-classifier";
 import { buildTechnicalSummary, type TechnicalSummary } from "../technical-summary";
-import type { WatchdogMeta } from "../types";
+import type {
+	WatchdogChunkInfo,
+	WatchdogDefinition,
+	WatchdogMeta,
+	WatchdogSkimFile,
+} from "../types";
 import { findWatchdog } from "../watchdog-registry";
+import { type GeneralPlan, planGeneralChunks } from "./general-chunks";
 import type { ReviewContext } from "./review-context";
 import type { ReviewOptions } from "./review-options";
 import {
@@ -214,7 +223,21 @@ export function buildBriefSnippets(
 }
 
 /** Seleção de arquivos de um brief (orçamento padrão ou recorte por fluxo). */
-export type BriefSelection = BudgetSelection & { sliced: boolean };
+export type BriefSelection = BudgetSelection & {
+	sliced: boolean;
+	/** Arquivos sem patch (índice compacto) — precisam ser declarados. */
+	skim: string[];
+	/** Grupos do `general` (só quando a PR foi fatiada em chunks). */
+	chunks?: BriefChunkSummary[];
+};
+
+/** Resumo de um grupo do `general` gravado no manifesto. */
+export type BriefChunkSummary = {
+	id: string;
+	files: string[];
+	skim: string[];
+	overflow: number;
+};
 
 /**
  * Seleção única por brief — a mesma usada no brief, no orçamento, no manifesto e
@@ -235,6 +258,7 @@ export function selectBriefFiles(
 		return {
 			...selectByBudget(files, classification.churn, maxFiles, priorities),
 			sliced: false,
+			skim: [],
 		};
 	}
 	return {
@@ -246,7 +270,7 @@ export function selectBriefFiles(
 /** Trechos do diff de um brief, com o mesmo teto usado na renderização. */
 export function briefSnippets(
 	id: string,
-	selection: BriefSelection,
+	selection: Pick<BriefSelection, "selected" | "skim" | "sliced">,
 	patch: ReadonlyMap<string, string> | undefined,
 ): { file: string; snippet: string }[] {
 	const isGeneral = id === GENERAL_WATCHDOG_ID;
@@ -264,8 +288,58 @@ export function briefSnippets(
 	);
 }
 
-/** Churn total (linhas alteradas) da PR. */
-function changedLines(classification: Pick<ClassificationResult, "churn">): number {
+/**
+ * Seleção agregada de um plano fatiado: união dos grupos (patch + índice +
+ * excedente). É o que o manifesto/cobertura enxergam — não a lista do domínio.
+ */
+export function unionGeneralSelection(plan: GeneralPlan): BriefSelection {
+	return {
+		selected: plan.chunks.flatMap((chunk) => chunk.files),
+		skim: plan.chunks.flatMap((chunk) => chunk.skim),
+		overflow: plan.chunks.flatMap((chunk) => chunk.overflow),
+		sliced: true,
+		chunks: plan.chunks.map((chunk) => ({
+			id: chunk.id,
+			files: chunk.files,
+			skim: chunk.skim,
+			overflow: chunk.overflow.length,
+		})),
+	};
+}
+
+/**
+ * Entradas do índice "passar os olhos": churn + símbolos alterados (AST).
+ *
+ * Sem patch e sem leitura obrigatória — só o suficiente para o watchdog saber
+ * o que mudou e declarar se olhou ou pulou.
+ */
+export function skimFiles(
+	selection: Pick<BriefSelection, "skim">,
+	classification: Pick<ClassificationResult, "churn">,
+	ast?: ReadonlyMap<string, AstAnalysis>,
+): WatchdogSkimFile[] {
+	return selection.skim.map((file) => {
+		const churn = classification.churn[file];
+		const delta = ast?.get(file)?.delta;
+		const symbols = delta
+			? [
+					...delta.addedSymbols.map((symbol) => `+${symbol.name}`),
+					...delta.modifiedSymbols.map((symbol) => `~${symbol.name}`),
+					...delta.removedSymbols.map((symbol) => `−${symbol.name}`),
+				].slice(0, 8)
+			: undefined;
+		return {
+			file,
+			additions: churn?.additions,
+			deletions: churn?.deletions,
+			symbols: symbols && symbols.length > 0 ? symbols : undefined,
+		};
+	});
+}
+
+/** Churn total (linhas alteradas) da PR. */ function changedLines(
+	classification: Pick<ClassificationResult, "churn">,
+): number {
 	return Object.values(classification.churn).reduce(
 		(sum, item) => sum + (item?.additions ?? 0) + (item?.deletions ?? 0),
 		0,
@@ -290,16 +364,20 @@ export function shouldSliceGeneral(
 }
 
 /**
- * Arquivos do recorte de fluxo: os citados pelos fluxos do modelo de intenção
- * primeiro, completando pelos de maior **risco** (churn + prioridade). O resto
- * vai para `overflow` (declarado em `skipped`).
+ * Arquivos do recorte de fluxo do `general`, em dois tiers.
+ *
+ * `selected` recebe patch completo (fluxos primeiro, depois risco) até o teto de
+ * arquivos **e** de linhas alteradas; `skim` é o índice compacto do restante
+ * (sem patch) e `overflow` só existe quando nem o índice cabe. Antes, tudo além
+ * de 15 virava `skipped` e a cobertura da revisão de lógica despencava.
  */
 export function generalFlowFiles(
 	classification: Pick<ClassificationResult, "watchdogs" | "churn">,
 	business: BusinessSummary | null | undefined,
 	maxFiles: number,
 	priorities?: readonly HoundsmanPriority[],
-): { selected: string[]; overflow: string[] } {
+	maxLines: number = GENERAL_REVIEW_MAX_LINES,
+): { selected: string[]; skim: string[]; overflow: string[] } {
 	const all = classification.watchdogs[GENERAL_WATCHDOG_ID] ?? [];
 	const normalize = (value: string): string =>
 		value.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -327,15 +405,37 @@ export function generalFlowFiles(
 		}
 	}
 	const byChurn = sortByRisk(all, classification.churn, priorities);
-	const selected: string[] = [];
+	const ordered: string[] = [];
 	const seen = new Set<string>();
 	for (const file of [...flowFiles, ...byChurn]) {
-		if (selected.length >= maxFiles) break;
 		if (seen.has(file)) continue;
 		seen.add(file);
-		selected.push(file);
+		ordered.push(file);
 	}
-	return { selected, overflow: all.filter((file) => !seen.has(file)) };
+
+	const selected: string[] = [];
+	let lines = 0;
+	let index = 0;
+	for (; index < ordered.length && selected.length < maxFiles; index++) {
+		const file = ordered[index];
+		const cost = changedLinesOf(classification.churn, file);
+		// O primeiro arquivo entra mesmo acima do teto: brief vazio não revisa.
+		if (selected.length > 0 && lines + cost > maxLines) break;
+		selected.push(file);
+		lines += cost;
+	}
+	const skim = ordered.slice(index, index + GENERAL_SKIM_MAX_FILES);
+	const rest = ordered.slice(index + skim.length);
+	return { selected, skim, overflow: rest };
+}
+
+/** Linhas alteradas de um arquivo (0 quando não há churn medido). */
+function changedLinesOf(
+	churn: Pick<ClassificationResult, "churn">["churn"],
+	file: string,
+): number {
+	const entry = churn[file];
+	return (entry?.additions ?? 0) + (entry?.deletions ?? 0);
 }
 
 function jevSummary(jev: JevCandidatesFile): string[] {
@@ -704,6 +804,21 @@ export class PreparePipeline {
 				),
 			]),
 		);
+		// PR muito grande: o `general` vira N grupos (briefs/relatórios próprios) e
+		// a seleção do manifesto passa a ser a união — a cobertura continua honesta.
+		const generalPlan = activeIds.includes(GENERAL_WATCHDOG_ID)
+			? planGeneralChunks({
+					files: classification.watchdogs[GENERAL_WATCHDOG_ID] ?? [],
+					churn: classification.churn,
+					business,
+					priorities: config.priorities,
+					importers: astImpact?.importers,
+				})
+			: null;
+		if (generalPlan?.chunked) {
+			briefSelections.set(GENERAL_WATCHDOG_ID, unionGeneralSelection(generalPlan));
+			ctx.work.writeChunks(generalPlan);
+		}
 
 		const aiTechnical =
 			ai && !opts.noAi ? new AiTechnicalSummarizer(ai).enabled : false;
@@ -799,6 +914,7 @@ export class PreparePipeline {
 				business,
 				patch,
 				briefSelections,
+				generalPlan,
 			),
 		);
 		const manifestBusiness: ManifestBusiness = {
@@ -853,8 +969,11 @@ export class PreparePipeline {
 			);
 		}
 		if (briefs.generalSliced) {
+			const { selected, skim, total, chunks } = briefs.generalSliced;
 			messages.push(
-				`General: recorte por fluxo (${briefs.generalSliced.selected}/${briefs.generalSliced.total} arquivos) — os demais devem ser registrados em \`skipped\`.`,
+				chunks
+					? `General: ${chunks} grupo(s) — ${selected} arquivo(s) com patch + ${skim} no índice (de ${total}); reconciliação lê só os relatórios dos grupos.`
+					: `General: recorte por fluxo — ${selected} arquivo(s) com patch + ${skim} no índice (de ${total}); os demais devem ser registrados em \`skipped\`.`,
 			);
 		}
 		if (ai && ((aiUsage?.calls ?? 0) > 0 || ai.recorder.attempts > 0)) {
@@ -947,13 +1066,27 @@ export class PreparePipeline {
 		business?: BusinessSummary,
 		patch?: ReadonlyMap<string, string>,
 		selections?: ReadonlyMap<string, BriefSelection>,
-	): { generalSliced?: { selected: number; total: number } } {
-		const { ctx, config } = this;
-		const work = ctx.work;
+		generalPlan?: GeneralPlan | null,
+	): {
+		generalSliced?: {
+			selected: number;
+			skim: number;
+			total: number;
+			chunks?: number;
+		};
+	} {
+		const { config } = this;
 		const docs = discoverDocs(Object.keys(classification.files), config);
 		const maxFilesPerBrief = resolveMaxFilesPerBrief(config);
 		const renderer = new BriefRenderer();
-		const summary: { generalSliced?: { selected: number; total: number } } = {};
+		const summary: {
+			generalSliced?: {
+				selected: number;
+				skim: number;
+				total: number;
+				chunks?: number;
+			};
+		} = {};
 		for (const id of activeIds) {
 			const def = findWatchdog(config, id);
 			if (!def) continue;
@@ -967,71 +1100,234 @@ export class PreparePipeline {
 					config.priorities,
 				);
 			const { selected, overflow, sliced } = selection;
+			const skim = skimFiles(selection, classification, astAnalyses);
+			if (id === GENERAL_WATCHDOG_ID && generalPlan?.chunked) {
+				this.writeChunkBriefs({
+					def,
+					plan: generalPlan,
+					classification,
+					branch,
+					context,
+					candidates,
+					docs,
+					astAnalyses,
+					astImpact,
+					business,
+					patch,
+					renderer,
+				});
+				summary.generalSliced = {
+					selected: selected.length,
+					skim: skim.length,
+					total: (classification.watchdogs[id] ?? []).length,
+					chunks: generalPlan.chunks.length,
+				};
+				continue;
+			}
 			if (sliced) {
 				summary.generalSliced = {
 					selected: selected.length,
+					skim: skim.length,
 					total: (classification.watchdogs[id] ?? []).length,
 				};
 			}
-			const astFiles: AstFileBrief[] = selected.flatMap((file) => {
-				const analysis = astAnalyses?.get(file);
-				if (!analysis?.delta) return [];
-				return [
-					{
-						file,
-						delta: analysis.delta,
-						importers: astImpact?.importers[file],
-					},
-				];
-			});
-			// Micro-alterações iguais: 1 representante + outliers em vez de N diffs.
-			const propagation = detectPropagation(
-				[...selected, ...overflow],
-				patch,
-				classification.churn,
-			);
-			// Contratos alterados com importadores fora do diff (possível lacuna).
-			const propagationGaps = detectPropagationGaps(
-				selected,
+			this.writeOneBrief({
+				id,
+				def,
+				files: selected,
+				skim,
+				overflow,
+				selection,
+				classification,
+				branch,
+				context,
+				candidates,
+				docs,
 				astAnalyses,
 				astImpact,
-				new Set(Object.keys(classification.files)),
-			);
-			const brief = renderer.render(new Watchdog(def), {
-				watchdogId: id,
-				files: selected,
-				statuses: classification.files,
-				churn: classification.churn,
-				overflow,
-				deleted: classification.deleted,
-				branch,
-				outputPath: work.findingFile(id),
-				outputFormatPath: this.outputFormatPathFor(),
-				worktree: ctx.review.worktreePath,
-				docs,
-				context,
-				candidates: candidates.filter((c) => c.watchdogId === id),
-				ast: astFiles,
 				aiPlan: aiPlans?.get(id),
 				business,
-				businessSummaryPath: business ? work.businessPaths.summary : undefined,
-				propagation,
-				propagationGaps,
-				// Todos os watchdogs recebem o diff: sem ele o subagente relê o arquivo
-				// inteiro só para enxergar as linhas alteradas. O `general` vê mais.
-				snippets: briefSnippets(id, selection, patch),
-				changedScope: classification.changedScope,
-			});
-			const content = `${brief}\n`;
-			work.writeBrief(id, content);
-			// Auditoria: o brief também fica no storage (o staging é limpo no finalize).
-			ctx.storage.writeArtifact(ctx.review.id, {
-				name: `briefs/${id}.md`,
-				kind: "brief",
-				content,
+				patch,
+				renderer,
 			});
 		}
 		return summary;
+	}
+
+	/** Renderiza e grava um brief (staging + storage) para um watchdog/grupo. */
+	private writeOneBrief(args: {
+		id: string;
+		def: WatchdogDefinition;
+		files: string[];
+		skim: WatchdogSkimFile[];
+		overflow: string[];
+		selection: Pick<BriefSelection, "selected" | "sliced" | "skim">;
+		classification: RunClassification;
+		branch: string;
+		context: ContextSummary | null;
+		candidates: readonly JevCandidate[];
+		docs: readonly string[];
+		astAnalyses?: ReadonlyMap<string, AstAnalysis>;
+		astImpact?: AstImpact;
+		aiPlan?: BriefPlan;
+		business?: BusinessSummary;
+		patch?: ReadonlyMap<string, string>;
+		renderer: BriefRenderer;
+		chunk?: WatchdogChunkInfo;
+		/** Deletados a listar (default: os da classificação). */
+		deleted?: readonly string[];
+	}): void {
+		const { ctx } = this;
+		const work = ctx.work;
+		const astFiles: AstFileBrief[] = args.files.flatMap((file) => {
+			const analysis = args.astAnalyses?.get(file);
+			if (!analysis?.delta) return [];
+			return [
+				{
+					file,
+					delta: analysis.delta,
+					importers: args.astImpact?.importers[file],
+				},
+			];
+		});
+		// Micro-alterações iguais: 1 representante + outliers em vez de N diffs.
+		const propagation = detectPropagation(
+			[...args.files, ...args.overflow],
+			args.patch,
+			args.classification.churn,
+		);
+		// Contratos alterados com importadores fora do diff (possível lacuna).
+		const propagationGaps = detectPropagationGaps(
+			args.files,
+			args.astAnalyses,
+			args.astImpact,
+			new Set(Object.keys(args.classification.files)),
+		);
+		const brief = args.renderer.render(new Watchdog(args.def), {
+			watchdogId: args.id,
+			files: args.files,
+			statuses: args.classification.files,
+			churn: args.classification.churn,
+			overflow: args.overflow,
+			skim: args.skim,
+			chunk: args.chunk,
+			deleted: args.deleted ?? args.classification.deleted,
+			branch: args.branch,
+			outputPath: work.findingFile(args.id),
+			outputFormatPath: this.outputFormatPathFor(),
+			worktree: ctx.review.worktreePath,
+			docs: args.docs,
+			context: args.context,
+			candidates: args.candidates.filter((item) => item.watchdogId === args.id),
+			ast: astFiles,
+			aiPlan: args.aiPlan,
+			business: args.business,
+			businessSummaryPath: args.business ? work.businessPaths.summary : undefined,
+			propagation,
+			propagationGaps,
+			// Todos os watchdogs recebem o diff: sem ele o subagente relê o arquivo
+			// inteiro só para enxergar as linhas alteradas. O `general` vê mais.
+			snippets: briefSnippets(args.id, args.selection, args.patch),
+			changedScope: args.classification.changedScope,
+		});
+		const content = `${brief}\n`;
+		work.writeBrief(args.id, content);
+		// Auditoria: o brief também fica no storage (o staging é limpo no finalize).
+		ctx.storage.writeArtifact(ctx.review.id, {
+			name: `briefs/${args.id}.md`,
+			kind: "brief",
+			content,
+		});
+	}
+
+	/**
+	 * Briefs do `general` fatiado: um por grupo + o de reconciliação.
+	 *
+	 * Cada grupo revisa só os seus arquivos (com patch próprio); a reconciliação
+	 * lê os relatórios dos grupos e reporta apenas o que atravessa grupos.
+	 */
+	private writeChunkBriefs(args: {
+		def: WatchdogDefinition;
+		plan: GeneralPlan;
+		classification: RunClassification;
+		branch: string;
+		context: ContextSummary | null;
+		candidates: readonly JevCandidate[];
+		docs: readonly string[];
+		astAnalyses?: ReadonlyMap<string, AstAnalysis>;
+		astImpact?: AstImpact;
+		business?: BusinessSummary;
+		patch?: ReadonlyMap<string, string>;
+		renderer: BriefRenderer;
+	}): void {
+		const { ctx } = this;
+		const work = ctx.work;
+		const total = args.plan.chunks.length;
+		for (const chunk of args.plan.chunks) {
+			const selection: Pick<BriefSelection, "selected" | "sliced" | "skim"> = {
+				selected: chunk.files,
+				skim: chunk.skim,
+				sliced: true,
+			};
+			this.writeOneBrief({
+				id: chunk.id,
+				def: args.def,
+				files: chunk.files,
+				skim: skimFiles(selection, args.classification, args.astAnalyses),
+				overflow: chunk.overflow,
+				selection,
+				classification: args.classification,
+				branch: args.branch,
+				context: args.context,
+				candidates: args.candidates,
+				docs: args.docs,
+				astAnalyses: args.astAnalyses,
+				astImpact: args.astImpact,
+				business: args.business,
+				patch: args.patch,
+				renderer: args.renderer,
+				// Deletados são cross-grupo: ficam na reconciliação, não repetidos em N briefs.
+				deleted: [],
+				chunk: {
+					id: chunk.id,
+					index: chunk.index,
+					total,
+					boundary: chunk.boundary,
+				},
+			});
+		}
+		// Reconciliação: lê os relatórios dos grupos e liga o que só aparece entre eles.
+		const flowsOf = (files: readonly string[]): string[] => {
+			const own = new Set(files.map((file) => file.replace(/\\/g, "/")));
+			return (args.business?.flows ?? [])
+				.filter((flow) =>
+					(flow.files ?? []).some((file) => own.has(file.replace(/\\/g, "/"))),
+				)
+				.map((flow) => flow.name)
+				.slice(0, 6);
+		};
+		const content = `${renderReconcileBrief({
+			branch: args.branch,
+			outputPath: work.findingFile(GENERAL_WATCHDOG_ID),
+			outputFormatPath: this.outputFormatPathFor(),
+			worktree: ctx.review.worktreePath,
+			business: args.business ?? null,
+			deleted: args.classification.deleted,
+			chunks: args.plan.chunks.map((chunk) => ({
+				id: chunk.id,
+				index: chunk.index,
+				files: chunk.files,
+				skim: chunk.skim.length,
+				reportPath: work.findingFile(chunk.id),
+				flows: flowsOf(chunk.files),
+			})),
+		}).join("\n")}\n`;
+		work.writeBrief(GENERAL_WATCHDOG_ID, content);
+		ctx.storage.writeArtifact(ctx.review.id, {
+			name: `briefs/${GENERAL_WATCHDOG_ID}.md`,
+			kind: "brief",
+			content,
+		});
 	}
 
 	/**
@@ -1356,6 +1652,9 @@ export class PreparePipeline {
 		for (const id of activeIds) {
 			const def = findWatchdog(config, id);
 			if (!def) continue;
+			// Plano de IA é por brief: o `general` fatiado gera N briefs e o custo
+			// não se paga (cada grupo já recebe o modelo de intenção).
+			if (selections?.get(id)?.chunks?.length) continue;
 			const selection =
 				selections?.get(id) ??
 				selectBriefFiles(

@@ -4,6 +4,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { summarizeDomains } from "../core/engine/finalize-pipeline";
 import {
 	RESUME_MAX_CHARS,
 	type ResumeClassification,
@@ -184,5 +185,45 @@ describe("renderReviewResume", () => {
 		// O corte acontece no texto narrativo; tabelas e conclusão seguem inteiras.
 		expect(md).toContain("\n…");
 		expect(md).toContain("## Conclusão");
+	});
+});
+
+describe("summarizeDomains", () => {
+	test("espera o recorte do brief: patch + índice 'passar os olhos'", () => {
+		const domains = summarizeDomains(
+			[
+				{
+					watchdogId: "general",
+					reviewedFiles: ["src/a.ts", "src/b.ts"],
+					skipped: ["src/c.ts (budget)"],
+					findings: [],
+				},
+			],
+			{
+				mode: "full",
+				files: {},
+				watchdogs: {
+					general: ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"],
+				},
+			} as unknown as Parameters<typeof summarizeDomains>[1],
+			(id) => id,
+			new Map([
+				[
+					"general",
+					{
+						files: ["src/a.ts", "src/b.ts"],
+						skim: ["src/c.ts", "src/d.ts"],
+						overflow: 5,
+					},
+				],
+			]),
+		);
+		expect(domains[0]).toMatchObject({
+			reviewedFiles: 2,
+			expectedFiles: 4,
+			skippedFiles: 1,
+			undeclaredFiles: 1,
+			outOfScopeFiles: 5,
+		});
 	});
 });

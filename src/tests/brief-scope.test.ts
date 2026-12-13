@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import type { AstAnalysis } from "../core/ast/types";
 import { renderBrief } from "../core/brief";
 import { GENERAL_WATCHDOG_ID, generalWatchdog } from "../core/builtins";
 import type { BusinessSummary } from "../core/business-summary";
@@ -15,6 +16,7 @@ import {
 	generalFlowFiles,
 	selectBriefFiles,
 	shouldSliceGeneral,
+	skimFiles,
 	truncatePatch,
 } from "../core/engine/prepare-pipeline";
 import { buildPrepareReport } from "../core/prepare-report";
@@ -246,7 +248,58 @@ describe("general — recorte por fluxo", () => {
 		);
 		expect(result.selected).toHaveLength(3);
 		expect(result.selected[0]).toBe("src/alpha/a.ts");
-		expect(result.overflow).toHaveLength(17);
+		// O restante não some: vira índice ("passar os olhos") em vez de skipped cego.
+		expect(result.skim).toHaveLength(17);
+		expect(result.overflow).toHaveLength(0);
+	});
+
+	test("respeita o teto de linhas alteradas do tier revisar", () => {
+		const files = ["src/a.ts", "src/b.ts", "src/c.ts"];
+		const result = generalFlowFiles(
+			{
+				watchdogs: { general: files },
+				churn: {
+					"src/a.ts": { additions: 600, deletions: 0 },
+					"src/b.ts": { additions: 600, deletions: 0 },
+					"src/c.ts": { additions: 10, deletions: 0 },
+				},
+			},
+			null,
+			10,
+			undefined,
+			700,
+		);
+		// O primeiro entra mesmo acima do teto; o segundo estouraria e vira índice.
+		expect(result.selected).toEqual(["src/a.ts"]);
+		expect(result.skim).toEqual(["src/b.ts", "src/c.ts"]);
+	});
+
+	test("índice leva churn e símbolos alterados do AST", () => {
+		const delta = {
+			addedSymbols: [{ name: "novo", kind: "function" }],
+			modifiedSymbols: [{ name: "run", kind: "function" }],
+			removedSymbols: [],
+			changedSignatures: [],
+			addedImports: [],
+			removedImports: [],
+		};
+		const entries = skimFiles(
+			{ skim: ["src/a.ts", "src/b.ts"] },
+			{ churn: { "src/a.ts": { additions: 5, deletions: 2 } } },
+			new Map([["src/a.ts", { delta } as unknown as AstAnalysis]]),
+		);
+		expect(entries[0]).toEqual({
+			file: "src/a.ts",
+			additions: 5,
+			deletions: 2,
+			symbols: ["+novo", "~run"],
+		});
+		expect(entries[1]).toEqual({
+			file: "src/b.ts",
+			additions: undefined,
+			deletions: undefined,
+			symbols: undefined,
+		});
 	});
 
 	test("intercala fluxos em round-robin antes de completar por risco", () => {
@@ -291,6 +344,7 @@ describe("general — recorte por fluxo", () => {
 		);
 		expect(selection.sliced).toBe(true);
 		expect(selection.selected).toHaveLength(15);
-		expect(selection.overflow).toHaveLength(26);
+		expect(selection.skim).toHaveLength(26);
+		expect(selection.overflow).toHaveLength(0);
 	});
 });

@@ -139,6 +139,29 @@ export function briefDomainFiles(brief: string): string[] {
 }
 
 /**
+ * Arquivos do índice "passar os olhos" (sem patch, mas exigidos na cobertura).
+ *
+ * `[]` quando o brief não traz a seção.
+ */
+export function briefSkimFiles(brief: string): string[] {
+	const lines = brief.split(/\r?\n/);
+	const files: string[] = [];
+	let inside = false;
+	for (const line of lines) {
+		if (/^##\s+Arquivos para passar os olhos/i.test(line)) {
+			inside = true;
+			continue;
+		}
+		if (inside) {
+			if (/^##\s+/.test(line)) break;
+			const match = line.match(/^-\s+`([^`]+)`/);
+			if (match) files.push(normalizePath(match[1]));
+		}
+	}
+	return files;
+}
+
+/**
  * Arquivos que o brief marcou como fora do recorte (orçamento/fluxo).
  *
  * Eles não entram na cobertura como "faltam": o subagente foi instruído a

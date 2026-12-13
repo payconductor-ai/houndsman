@@ -17,6 +17,7 @@ import {
 	type Rule,
 	SEVERITY_EMOJI,
 	severityRank,
+	type WatchdogChunkInfo,
 	type WatchdogDefinition,
 	type WatchdogRenderArgs,
 	type WatchdogRenderCandidate,
@@ -35,7 +36,7 @@ export const PROCEDURE: readonly string[] = [
 	"3. **TRACE** — siga cada símbolo alterado até seus chamadores, adapters e tipos compartilhados **dentro do seu domínio** (use os importadores do AST), **dentro do orçamento de exploração** (seção acima). Priorize os arquivos de maior churn.",
 	"4. **GREP** — use as regras críticas/anti-padrões como heurística para localizar violações nas faixas alteradas, **dentro do orçamento**. Pare quando tiver a prova: repetir busca não aumenta certeza.",
 	"5. **PROVE** — para cada suspeita, descreva gatilho → comportamento observado → invariante/regra violada. Sem prova, não é achado. Trecho com o marcador de truncamento só sustenta achado depois de abrir o arquivo para ver o restante. Afirmação de ausência (“não existe X”) exige a busca/trecho que a comprova; “o filtro nunca casa” exige o valor gravado no caminho de criação.",
-	'6. **CONCLUDE** — grave o JSON no caminho de output. `reviewedFiles` é um subconjunto de `## Arquivos do seu domínio` (só o que você revisou; **não** liste chamadores/importadores nem arquivos de outros domínios) e o que ficou de fora entra em `skipped` ("budget", "truncated" ou "fora do fluxo"). Máximo de 20 achados: priorize severidade e **uma entrada por (arquivo, regra)** — a mesma regra violada em vários trechos do mesmo arquivo é UM achado (`line` = primeira ocorrência; as demais vão na `message`). `line` dentro das faixas alteradas. Sem achados → `"findings": []` (arquivo obrigatório). Não escreva markdown livre.',
+	'6. **CONCLUDE** — grave o JSON no caminho de output. `reviewedFiles` é um subconjunto de `## Arquivos do seu domínio` ∪ `## Arquivos para passar os olhos` (só o que você revisou; **não** liste chamadores/importadores nem arquivos de outros domínios) e o que ficou de fora entra em `skipped` ("budget", "truncated" ou "fora do fluxo"). Máximo de 20 achados: priorize severidade e **uma entrada por (arquivo, regra)** — a mesma regra violada em vários trechos do mesmo arquivo é UM achado (`line` = primeira ocorrência; as demais vão na `message`). `line` dentro das faixas alteradas. Sem achados → `"findings": []` (arquivo obrigatório). Não escreva markdown livre.',
 ];
 
 /**
@@ -65,10 +66,9 @@ function readsFor(
 
 /** Seção com o teto de leituras/buscas do brief (visível para o modelo). */
 function explorationSection(args: WatchdogRenderArgs): string[] {
-	const budget =
-		args.watchdogId === GENERAL_WATCHDOG_ID
-			? EXPLORATION_BUDGET.general
-			: EXPLORATION_BUDGET.domain;
+	// Grupo do `general` continua sendo revisão de fluxo: mesmo orçamento.
+	const isGeneralLike = args.watchdogId === GENERAL_WATCHDOG_ID || Boolean(args.chunk);
+	const budget = isGeneralLike ? EXPLORATION_BUDGET.general : EXPLORATION_BUDGET.domain;
 	const reads = readsFor(budget, args.files.length);
 	return [
 		"## Orçamento de exploração",
@@ -244,6 +244,60 @@ function overflowSection(args: WatchdogRenderArgs): string[] {
 		...overflow.map(codeItem),
 		"",
 	];
+}
+
+/**
+ * Tier "passar os olhos": arquivos sem patch, com churn e símbolos alterados.
+ *
+ * Existe para a cobertura não ter buraco silencioso: o watchdog percorre o
+ * índice e declara cada arquivo como olhado ou pulado, em vez de fingir que o
+ * recorte era o domínio inteiro.
+ */
+function skimSection(args: WatchdogRenderArgs): string[] {
+	const skim = args.skim ?? [];
+	if (skim.length === 0) return [];
+	const lines: string[] = [
+		`## Arquivos para passar os olhos (${skim.length})`,
+		"",
+		"> O patch completo deles não cabe no brief. Percorra o índice, abra só o que o",
+		"> orçamento permitir e **declare cada um**: `reviewedFiles` (olhada rápida) ou",
+		"> `skipped` (motivo). Arquivo não declarado conta como lacuna de cobertura.",
+		"",
+	];
+	for (const entry of skim) {
+		const additions = entry.additions ?? 0;
+		const deletions = entry.deletions ?? 0;
+		const churn = additions + deletions > 0 ? ` +${additions}/−${deletions}` : "";
+		const symbols =
+			entry.symbols && entry.symbols.length > 0
+				? ` — ${entry.symbols.slice(0, 6).join(", ")}`
+				: "";
+		lines.push(`- \`${entry.file}\`${churn}${symbols}`);
+	}
+	lines.push("");
+	return lines;
+}
+
+/** Seção do grupo (`general.N`) — recorte explícito do que este brief revisa. */
+function chunkSection(chunk: WatchdogChunkInfo): string[] {
+	const lines: string[] = [
+		`## Grupo ${chunk.index} de ${chunk.total} (\`${chunk.id}\`)`,
+		"",
+		"> Você revisa **só** os arquivos deste grupo. Achados de outros grupos pertencem",
+		"> a eles: não os investigue nem os repita. A reconciliação final lê os digests e",
+		"> liga os grupos (contrato/estado atravessando grupos).",
+		"",
+	];
+	if (chunk.boundary && chunk.boundary.length > 0) {
+		lines.push(
+			"**Contexto de fronteira (read-only):** outros grupos importam ou são importados",
+			"por estes arquivos. Use só para entender o contrato; achado neles é do grupo dono.",
+			"",
+			...chunk.boundary.map(codeItem),
+			"",
+		);
+	}
+	return lines;
 }
 
 /** Seção de deletados (breaking change) — só p/ watchdogs com `breakingChange`. */
@@ -619,6 +673,7 @@ export function defaultRenderBrief(
 	];
 
 	if (def.description) lines.push("## Objetivo", "", def.description, "");
+	if (args.chunk) lines.push(...chunkSection(args.chunk));
 	lines.push("## Escopo do domínio", "", def.scope, "");
 
 	lines.push(...changedScopeSection(args));
@@ -655,6 +710,7 @@ export function defaultRenderBrief(
 		"",
 	);
 
+	lines.push(...skimSection(args));
 	lines.push(...overflowSection(args));
 
 	if (args.candidates && args.candidates.length > 0) {
@@ -676,4 +732,109 @@ export function defaultRenderBrief(
 export function renderBrief(def: WatchdogDefinition, args: WatchdogRenderArgs): string {
 	const render = def.renderBrief ?? defaultRenderBrief;
 	return render(args, def).join("\n");
+}
+
+/** Grupo já revisado, listado no brief de reconciliação. */
+export type ReconcileChunk = {
+	id: string;
+	index: number;
+	files: readonly string[];
+	/** Arquivos do índice "passar os olhos" (sem patch) do grupo. */
+	skim: number;
+	/** Caminho do relatório JSON gravado pelo grupo. */
+	reportPath: string;
+	/** Fluxos do modelo de intenção cobertos pelo grupo. */
+	flows?: readonly string[];
+};
+
+export type ReconcileBriefArgs = {
+	branch: string;
+	outputPath: string;
+	outputFormatPath: string;
+	worktree?: string;
+	chunks: readonly ReconcileChunk[];
+	business?: BusinessSummary | null;
+	/** Arquivos deletados: breaking change é cross-grupo por definição. */
+	deleted?: readonly string[];
+};
+
+/**
+ * Brief da reconciliação do `general` (PRs fatiadas em grupos).
+ *
+ * Não revê arquivo por arquivo: cruza os relatórios dos grupos para achar o que
+ * só aparece **entre** eles (capacidade criada num grupo e não honrada no outro,
+ * valor de enum novo sem consumidor, backfill divergente do runtime).
+ */
+export function renderReconcileBrief(args: ReconcileBriefArgs): string[] {
+	const lines: string[] = [
+		"# Brief — Reconciliação do general (`general`)",
+		"",
+		`**Branch:** ${args.branch}`,
+		...(args.worktree ? [`**Worktree:** \`${args.worktree}\``] : []),
+		`**Output obrigatório:** \`${args.outputPath}\``,
+		`**Schema do output:** \`${args.outputFormatPath}\``,
+		"",
+		"## Papel",
+		"",
+		"Os grupos abaixo já revisaram o diff com patch completo. Você **não** revê",
+		"arquivo por arquivo: procura o que só aparece **entre** os grupos.",
+		"",
+		"## Grupos revisados",
+		"",
+	];
+	for (const chunk of args.chunks) {
+		const flows =
+			chunk.flows && chunk.flows.length > 0
+				? ` — fluxos: ${chunk.flows.join(", ")}`
+				: "";
+		const skim = chunk.skim > 0 ? ` +${chunk.skim} no índice` : "";
+		lines.push(
+			`- \`${chunk.id}\` (${chunk.files.length} arquivo(s)${skim}) — relatório: \`${chunk.reportPath}\`${flows}`,
+		);
+	}
+	lines.push(
+		"",
+		"## O que procurar (cross-grupo)",
+		"",
+		"- Capacidade/contrato criado num grupo e não honrado no consumidor de outro.",
+		"- Valor novo de enum/union sem os `switch`/mapas/validações do outro grupo.",
+		"- Estado/transição novo que quebra a máquina de estados de outro grupo.",
+		"- Backfill/script de um grupo com predicado divergente do runtime de outro.",
+		"- Credencial/conta/contexto que muda de grupo para grupo.",
+		"",
+		"## Procedimento",
+		"",
+		"1. Leia **só** os relatórios dos grupos (não abra o diff inteiro).",
+		"2. Cruze os grupos pelos fluxos/contratos/estados que o modelo de intenção declara.",
+		"3. Reporte **apenas** o achado que nenhum grupo isolado veria; não repita achado já listado.",
+		"4. `reviewedFiles: []` e `skipped: []` — a cobertura vem dos grupos.",
+		'5. Sem nada cross-grupo → `"findings": []`.',
+		"",
+	);
+
+	const business = args.business
+		? renderBusinessLines(args.business, {
+				flows: 12,
+				invariants: 12,
+				contracts: 12,
+				states: 8,
+				decisions: 8,
+				nonGoals: 8,
+			})
+		: [];
+	if (business.length > 0) {
+		lines.push("## Modelo de intenção (negócio)", "", ...business, "");
+	}
+	const deleted = args.deleted ?? [];
+	if (deleted.length > 0) {
+		lines.push(
+			"## Deletados (breaking change entre grupos)",
+			"",
+			"> Confirme que nenhum consumidor dos grupos ainda referencia estes arquivos.",
+			"",
+			...deleted.map(codeItem),
+			"",
+		);
+	}
+	return lines;
 }

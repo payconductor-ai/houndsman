@@ -189,12 +189,22 @@ export class HuntCommand implements Command {
 				positiveInt(parser.value("--hunt-timeout")) ?? project.huntTimeoutMs;
 			const retries = parser.has("--no-retry") ? 0 : project.huntRetries;
 
+			// O `general` fatiado vira N grupos + reconciliação: o board conta execuções,
+			// não watchdogs.
+			const chunkPlan = session.context.work.readChunks<{
+				chunked?: boolean;
+				chunks?: unknown[];
+			}>();
+			const chunkRuns = chunkPlan?.chunked
+				? (chunkPlan.chunks?.length ?? 0) + 1
+				: 0;
+			const runs = prepared.activeIds.length + chunkRuns;
 			context.logger.step(
-				`Harness local: ${prepared.activeIds.length} watchdog(s) ` +
+				`Harness local: ${runs} execução(ões) em ${prepared.activeIds.length} watchdog(s) ` +
 					`(${model.spec}, concorrência ${concurrency}).`,
 			);
 			const board = new ProgressBoard({ logger: context.logger });
-			board.start(prepared.activeIds.length);
+			board.start(runs);
 			const runner = new HuntRunner({
 				work: session.context.work,
 				root: session.context.root,

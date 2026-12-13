@@ -90,10 +90,22 @@ export type ManifestIngest = {
 	coverage?: ManifestCoverage[];
 };
 
-/** Recorte efetivo de um brief (orçamento padrão ou recorte por fluxo). */
+/** Recorte efetivo de um brief (orçamento padrão, recorte por fluxo ou grupos). */
 export type ManifestFileSelection = {
 	selected: readonly string[];
+	/** Arquivos sem patch (índice "passar os olhos") — também contam na cobertura. */
+	skim?: readonly string[];
+	/** Grupos do `general` (PRs muito grandes): 1 brief + 1 relatório por grupo. */
+	chunks?: readonly ManifestChunk[];
 	overflow: readonly string[];
+};
+
+/** Grupo do `general` registrado no manifesto. */
+export type ManifestChunk = {
+	id: string;
+	files: readonly string[];
+	skim: readonly string[];
+	overflow: number;
 };
 
 /** Classificação enriquecida gravada pelo prepare (modo + incremental). */
@@ -152,11 +164,15 @@ export class ManifestWriter {
 				view.budgetFor(id, maxFilesPerBrief);
 			filesOverBudget += selection.overflow.length;
 			const domain = this.project.watchdogs.find(id);
+			const skim = "skim" in selection ? selection.skim : undefined;
+			const chunks = "chunks" in selection ? selection.chunks : undefined;
 			return {
 				id,
 				name: this.project.watchdogs.nameOf(id),
 				...(domain?.definition.fallback ? { fallback: true } : {}),
 				files: selection.selected,
+				...(skim && skim.length > 0 ? { skim } : {}),
+				...(chunks && chunks.length > 0 ? { chunks } : {}),
 				overflow: selection.overflow.length,
 				brief: this.work.briefFile(id),
 				findings: this.work.findingFile(id),
@@ -234,6 +250,8 @@ export class ManifestWriter {
 				watchdogs?: {
 					id?: string;
 					files?: string[];
+					skim?: string[];
+					chunks?: ManifestChunk[];
 					overflow?: number;
 				}[];
 			};
@@ -242,6 +260,8 @@ export class ManifestWriter {
 				if (!watchdog.id) continue;
 				selections.set(watchdog.id, {
 					selected: watchdog.files ?? [],
+					skim: watchdog.skim ?? [],
+					chunks: watchdog.chunks ?? [],
 					// O manifesto guarda só a contagem do excedente.
 					overflow: Array.from({ length: watchdog.overflow ?? 0 }, () => ""),
 				});

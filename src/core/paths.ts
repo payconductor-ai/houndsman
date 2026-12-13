@@ -53,6 +53,9 @@ export const BUSINESS_SUMMARY_FILE = "business-summary.json";
 /** Brief do passo de intenção (subagente na skill / pré-passe no hunt). */
 export const BUSINESS_BRIEF_FILE = "business-brief.md";
 
+/** Plano de grupos do `general` (PRs muito grandes) — lido pelo runner/finalize. */
+export const CHUNKS_FILE = "chunks.json";
+
 /** Relatório da verificação de findings (artefato `verify.md`). */
 export const VERIFY_FILE = "verify.md";
 
