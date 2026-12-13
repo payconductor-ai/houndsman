@@ -618,6 +618,18 @@ describe("harness — checklist de intenção", () => {
 		expect(suffix).toContain("relatório **completo**");
 	});
 
+	test("sufixo pede reconsideração dos arquivos pulados acima do teto", () => {
+		const suffix = renderChecklistSuffix(
+			[],
+			[],
+			[],
+			["src/alpha/f1.ts (budget)", "src/alpha/f2.ts (budget)"],
+		);
+		expect(suffix).toContain("acima do limite");
+		expect(suffix).toContain("- `src/alpha/f1.ts (budget)`");
+		expect(suffix).toContain("abra o arquivo e decida");
+	});
+
 	test("itens esperados recortam fluxos por domínio e mantêm invariantes", () => {
 		const brief = briefWithFiles("alpha", ["src/alpha/a.ts"]);
 		expect(expectedReviewItems(brief, business, "alpha")).toEqual([
@@ -1310,6 +1322,80 @@ describe("maki — general fatiado", () => {
 			expect(existsSync(staging.work.findingFile("general.1"))).toBe(true);
 			expect(existsSync(staging.work.findingFile("general.2"))).toBe(true);
 			expect(existsSync(staging.work.findingFile("general"))).toBe(true);
+		} finally {
+			staging.cleanup();
+		}
+	});
+});
+
+describe("maki — cobertura frágil", () => {
+	test("skipped acima do teto pede uma passada de reconsideração", async () => {
+		const staging = makeWork(["alpha"]);
+		const files = Array.from({ length: 7 }, (_, index) => `src/alpha/f${index}.ts`);
+		staging.work.writeBrief("alpha", briefWithFiles("alpha", files, ["Evitar any."]));
+		try {
+			const prompts: string[] = [];
+			const runner = new HuntRunner({
+				work: staging.work,
+				root: staging.root,
+				projectName: "Proj",
+				model: "deepseek/deepseek-v4-pro",
+				apiKeyEnv: "DEEPSEEK_API_KEY",
+				apiKey: "sk",
+				concurrency: 1,
+				timeoutMs: 10_000,
+				retries: 0,
+				checklist: true,
+				secondOpinion: false,
+				runner: {
+					run: async (request) => {
+						prompts.push(request.prompt);
+						// 6 de 7 pulados (> teto de 20%, piso 3) na primeira passada.
+						const retry = request.prompt.includes("acima do limite");
+						const report = retry
+							? {
+									watchdogId: "alpha",
+									reviewedFiles: files,
+									skipped: [],
+									findings: [],
+									rules: [],
+								}
+							: {
+									watchdogId: "alpha",
+									reviewedFiles: [files[0]],
+									skipped: files
+										.slice(1)
+										.map((file) => `${file} (budget)`),
+									findings: [],
+									rules: [],
+								};
+						return {
+							ok: true,
+							text: JSON.stringify(report),
+							metrics: {
+								durationMs: 10,
+								costUsd: 0.01,
+								sessionId: "s-alpha",
+								numTurns: 1,
+								usage: {
+									totalTokens: 10,
+									inputTokens: 5,
+									outputTokens: 5,
+								},
+							},
+							stderr: "",
+							exitCode: 0,
+						};
+					},
+				},
+			});
+
+			const report = await runner.run(["alpha"]);
+			expect(prompts).toHaveLength(2);
+			expect(prompts[1]).toContain("acima do limite");
+			expect(report.watchdogs[0]?.coverage?.reviewed).toBe(files.length);
+			expect(report.watchdogs[0]?.coverage?.skipped).toBe(0);
+			expect(report.watchdogs[0]?.coverage?.skippedOverCap).toBeUndefined();
 		} finally {
 			staging.cleanup();
 		}

@@ -92,10 +92,10 @@ máximo `budgets.maxFilesPerBrief` arquivos por brief (default **40**), **os de 
 
 - O excedente vira a seção **Fora do orçamento (NÃO revisar)** no brief: o watchdog **não** os
   lê, mas deve registrá-los em `skipped` **com motivo**.
-- `skipped` sem motivo **não conta** como cobertura e há **teto de 20% do escopo** (mínimo de 3
-  arquivos): acima disso o `--finalize` mantém a run como `reviewing` em vez de fechar como
-  revisada. A tabela de **Cobertura** mostra o que ficou de fora (`faltam N`) — **nada some em
-  silêncio**.
+- `skipped` sem motivo **não conta** como cobertura e há **teto de 20% do escopo** (mínimo
+  de 3 arquivos) **por watchdog e por grupo**: acima disso o resumo marca `⚠️` e o manifesto
+  registra `overSkipped` — aviso de cobertura desigual, sem bloquear a revisão. A tabela de
+  **Cobertura** mostra o que ficou de fora (`faltam N`) — **nada some em silêncio**.
 - Opcional no `houndsman.config.ts`:
 
 ```ts

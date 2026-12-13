@@ -42,6 +42,8 @@ export type ResumeDomain = {
 	expectedFiles: number;
 	/** Arquivos do escopo declarados em `skipped` (não revisados por decisão). */
 	skippedFiles?: number;
+	/** `skipped` acima do teto (20%): sinal de cobertura frágil, não bloqueio. */
+	skippedOverCap?: boolean;
 	/** Arquivos que o brief marcou como fora do recorte (orçamento/fluxo). */
 	outOfScopeFiles?: number;
 	/** Arquivos do brief sem `reviewedFiles` nem `skipped` (lacuna real). */
@@ -193,18 +195,22 @@ function coverageSection(domains: readonly ResumeDomain[]): string[] {
 	];
 	for (const domain of domains) {
 		const skipped = domain.skippedFiles ?? 0;
+		const skippedCell =
+			skipped > 0 ? `${domain.skippedOverCap ? "⚠️ " : ""}${skipped}` : "—";
 		const outOfScope = domain.outOfScopeFiles ?? 0;
 		const missing =
 			domain.undeclaredFiles ??
 			Math.max(0, domain.expectedFiles - domain.reviewedFiles - skipped);
 		lines.push(
-			`| ${domain.name} | ${domain.findings} | ${domain.reviewedFiles}/${domain.expectedFiles} | ${skipped > 0 ? skipped : "—"} | ${outOfScope > 0 ? outOfScope : "—"} | ${missing > 0 ? missing : "—"} |`,
+			`| ${domain.name} | ${domain.findings} | ${domain.reviewedFiles}/${domain.expectedFiles} | ${skippedCell} | ${outOfScope > 0 ? outOfScope : "—"} | ${missing > 0 ? missing : "—"} |`,
 		);
 	}
 	lines.push(
 		"",
 		"> `Fora do recorte` = arquivos que o brief não pediu para revisar (orçamento/fluxo).",
 		"> `Faltam` = arquivos do brief sem `reviewedFiles` e sem `skipped`.",
+		"> `⚠️` em `Skipped` = acima de 20% do escopo declarado fora do recorte: a revisão",
+		"> segue, mas o domínio foi coberto em profundidade desigual.",
 		"",
 	);
 	return lines;

@@ -133,7 +133,11 @@ export class ReviewCommand implements Command {
 		const session = engine.session(resolved);
 		const result = await session.run(prepareProgress(context.logger));
 
-		for (const message of result.messages) context.out(message);
+		for (const message of result.messages) {
+			// Cobertura frágil é aviso de profundidade, não erro.
+			if (message.startsWith("Cobertura frágil")) context.logger.warn(message);
+			else context.out(message);
+		}
 
 		// `--print`: o resumo na saída, sem exigir um segundo comando. A dica de
 		// leitura (`houndsman resume`) já vem nas mensagens da pipeline.

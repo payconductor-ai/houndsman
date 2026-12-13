@@ -227,7 +227,7 @@ describe("general fatiado (prepare/finalize)", () => {
 		}
 	}, 30_000);
 
-	test("skipped acima do teto também impede o review_done", async () => {
+	test("skipped acima do teto é aviso, não bloqueio", async () => {
 		const repo = makeBigRepo();
 		const originalCwd = process.cwd();
 		const originalHome = process.env.HOUNDSMAN_HOME;
@@ -253,7 +253,7 @@ describe("general fatiado (prepare/finalize)", () => {
 			const chunks = ctx.work.readChunks<GeneralPlan>()?.chunks ?? [];
 
 			// Primeiro grupo declara quase tudo em `skipped` (com motivo, portanto
-			// `undeclared` fica 0): o teto de 20% é o que precisa barrar.
+			// `undeclared` fica 0): é o teto de 20% que precisa sinalizar.
 			for (const [index, chunk] of chunks.entries()) {
 				const all = [...chunk.files, ...chunk.skim];
 				writeReport(ctx.work.findingFile(chunk.id), {
@@ -278,10 +278,21 @@ describe("general fatiado (prepare/finalize)", () => {
 			});
 
 			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
-			expect(() => finalize(ctx, fakeHoundsmanConfig, opts)).toThrow(
-				/Cobertura frágil/,
+			// A revisão **conclui** com aviso: os achados já foram encontrados e
+			// travar no fim por `skipped` alto não ajuda ninguém.
+			const result = finalize(ctx, fakeHoundsmanConfig, opts);
+			expect(result.messages.join("\n")).toContain("Cobertura frágil");
+			expect(storage.getReview(record.id)?.status).toBe("review_done");
+
+			const manifest = JSON.parse(
+				storage.readArtifact(record.id, "manifest.json")?.content ?? "{}",
+			) as { ingestion?: { coverage?: { overSkipped?: boolean }[] } };
+			expect(manifest.ingestion?.coverage?.some((item) => item.overSkipped)).toBe(
+				true,
 			);
-			expect(storage.getReview(record.id)?.status).toBe("reviewing");
+			const resume =
+				storage.readArtifact(record.id, "review-resume.md")?.content ?? "";
+			expect(resume).toContain("⚠️");
 		} finally {
 			process.env.HOUNDSMAN_HOME = originalHome;
 			process.chdir(originalCwd);

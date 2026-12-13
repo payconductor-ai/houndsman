@@ -225,8 +225,10 @@ arquivos da PR. Cada brief recebe no máximo `budgets.maxFilesPerBrief` arquivos
   `Faltam`.
 - Só o que não cabe nem no índice vai para **Fora do recorte (NÃO revisar)** e deve ser
   registrado em `skipped` — a tabela de **Cobertura** mostra o que ficou de fora (nunca some
-  silenciosamente). `skipped` **sem motivo não conta** e tem **teto de 20% do escopo** por
-  watchdog/grupo: acima disso o `--finalize` mantém a run em `reviewing`.
+  silenciosamente). `skipped` **sem motivo não conta** e há **teto de 20% do escopo** por
+  watchdog/grupo: acima disso o harness faz **uma passada de reconsideração** com a lista dos
+  arquivos pulados (revise ou justifique) e, se ainda ficar acima, o resumo marca `⚠️`
+  (aviso, não bloqueio).
 - Acima de **~1.200 linhas alteradas** (ou **215 arquivos**) o `general` é **fatiado em
   grupos** (`general.1`, `general.2`, …; teto de 6): cada grupo tem até 20 arquivos/700 linhas
   de patch, o resto do grupo vira índice, e uma **reconciliação** (`briefs/general.md`) lê os

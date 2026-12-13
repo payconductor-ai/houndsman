@@ -97,6 +97,14 @@ export const GENERAL_FLOW_MIN_LINES = 2_000;
 export const MAX_SKIPPED_RATIO = 0.2;
 export const MIN_SKIPPED_ALLOWANCE = 3;
 
+/**
+ * Teto de `skipped` para um escopo declarado: 20% dos arquivos esperados, com
+ * piso de 3. É sinal de qualidade (⚠️ no resumo), não bloqueio.
+ */
+export function allowedSkipped(expected: number): number {
+	return Math.max(MIN_SKIPPED_ALLOWANCE, Math.ceil(expected * MAX_SKIPPED_RATIO));
+}
+
 /** Arquivos do recorte de fluxo do `general` (tier "revisar", com patch). */
 export const GENERAL_FLOW_MAX_FILES = 15;
 

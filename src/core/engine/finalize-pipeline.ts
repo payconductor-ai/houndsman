@@ -13,7 +13,7 @@ import {
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { summarizeBusiness } from "../business-summary";
 import type { HoundsmanConfig } from "../config";
-import { MAX_SKIPPED_RATIO, MIN_SKIPPED_ALLOWANCE } from "../defaults";
+import { allowedSkipped } from "../defaults";
 import { declaredFilePath, occurrenceKey } from "../finding-identity";
 import { buildStateFromFindings } from "../findings-state";
 import { syncResolvedThreads } from "../github-review";
@@ -110,15 +110,7 @@ function expectedFilesOf(selection: { files: string[]; skim?: string[] }): strin
 	return [...selection.files, ...(selection.skim ?? [])];
 }
 
-/**
- * Teto de `skipped` para um escopo: 20% dos arquivos esperados, com piso de 3.
- *
- * Sem teto, `skipped` virou a válvula do gate: a run zera `undeclared`
- * declarando "não olhei" em massa e a cobertura vira ficção.
- */
-export function allowedSkipped(expected: number): number {
-	return Math.max(MIN_SKIPPED_ALLOWANCE, Math.ceil(expected * MAX_SKIPPED_RATIO));
-}
+/** Unidade de cobertura: um watchdog ou um grupo (`general.N`) do `general`. */
 
 /** Unidade de cobertura: um watchdog ou um grupo (`general.N`) do `general`. */
 export type CoverageUnit = {
@@ -184,17 +176,20 @@ export function summarizeDomains(
 				? expectedFilesOf(selection)
 				: (classification.watchdogs[report.watchdogId] ?? []);
 			const coverage = coverageOf(report.reviewedFiles, expected);
+			const skippedFiles = skippedInScope(
+				report.reviewedFiles,
+				report.skipped,
+				expected,
+			);
 			return {
 				id: report.watchdogId,
 				name: nameOf(report.watchdogId),
 				findings: dedupeFindings([report]).length,
 				reviewedFiles: coverage.reviewed,
 				expectedFiles: coverage.expected,
-				skippedFiles: skippedInScope(
-					report.reviewedFiles,
-					report.skipped,
-					expected,
-				),
+				skippedFiles,
+				// Sinal (não bloqueio): `skipped` acima do teto aparece com ⚠️.
+				skippedOverCap: skippedFiles > allowedSkipped(coverage.expected),
 				outOfScopeFiles: selection?.overflow ?? 0,
 				undeclaredFiles: unaccountedFiles(
 					report.reviewedFiles,
@@ -528,6 +523,7 @@ export class FinalizePipeline {
 					skipped: domain.skippedFiles ?? 0,
 					undeclared: domain.undeclaredFiles ?? 0,
 					outOfScope: domain.outOfScopeFiles ?? 0,
+					...(domain.skippedOverCap ? { overSkipped: true } : {}),
 				})),
 			},
 		);
@@ -644,6 +640,9 @@ export class FinalizePipeline {
 				allowed: allowedSkipped(unit.expected.length),
 			}))
 			.filter((item) => item.skipped > item.allowed);
+		// Aviso, não gate: a lacuna fica explícita no resumo/manifesto e a run
+		// conclui. Bloquear aqui puniria um watchdog produtivo que só pulou
+		// arquivos fora do alcance das suas regras.
 		if (fragileUnits.length > 0) {
 			const detail = fragileUnits
 				.slice(0, 6)
@@ -652,11 +651,9 @@ export class FinalizePipeline {
 						`${item.unit.name} (${item.skipped}/${item.unit.expected.length} declarados em \`skipped\`, teto ${item.allowed})`,
 				)
 				.join("; ");
-			const error =
-				`Cobertura frágil: ${detail}. ` +
-				"`skipped` só vale com motivo e dentro do teto — revise os arquivos em vez de declará-los fora do recorte.";
-			messages.push(error);
-			throw new Error(error);
+			messages.push(
+				`Cobertura frágil: ${detail}. A revisão segue, mas esses arquivos ficaram fora do recorte — revise antes de publicar.`,
+			);
 		}
 
 		writeRunStatus(ctx.storage, ctx.review.id, { status: "review_done" });

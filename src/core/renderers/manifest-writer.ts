@@ -75,6 +75,8 @@ export type ManifestCoverage = {
 	skipped: number;
 	undeclared: number;
 	outOfScope: number;
+	/** `skipped` acima do teto (sinal de cobertura frágil, não bloqueio). */
+	overSkipped?: boolean;
 };
 
 /** Rastreabilidade da ingestão: bruto → persistido, descartes e cobertura. */

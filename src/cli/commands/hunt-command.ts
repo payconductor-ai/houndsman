@@ -301,6 +301,18 @@ export class HuntCommand implements Command {
 						"(detalhe em `hunt-report.json`).",
 				);
 			}
+			const fragile = report.watchdogs
+				.filter((watchdog) => watchdog.coverage?.skippedOverCap)
+				.map(
+					(watchdog) =>
+						`${watchdog.watchdogId} ${watchdog.coverage?.skipped ?? 0}/${watchdog.coverage?.total ?? 0}`,
+				);
+			if (fragile.length > 0) {
+				context.logger.warn(
+					`Cobertura frágil (skipped acima de 20% do escopo): ${fragile.join(", ")}. ` +
+						"A revisão conclui; revise esses arquivos antes de publicar.",
+				);
+			}
 
 			const failed = report.watchdogs.filter(
 				(watchdog) => watchdog.status === "failed",
@@ -341,7 +353,11 @@ export class HuntCommand implements Command {
 
 			context.logger.step("Consolidando os findings dos watchdogs…");
 			const finalized = session.finalize();
-			for (const message of finalized.messages) context.logger.info(message);
+			for (const message of finalized.messages) {
+				// Cobertura frágil é aviso de profundidade, não erro: destaque sem ✖.
+				if (message.startsWith("Cobertura frágil")) context.logger.warn(message);
+				else context.logger.info(message);
+			}
 			context.logger.success("Revisão finalizada.");
 			return options.failOnBlocking && finalized.blockers > 0 ? 1 : 0;
 		} finally {

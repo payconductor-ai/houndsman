@@ -198,6 +198,7 @@ export function renderChecklistSuffix(
 	missing: readonly string[],
 	missingRules: readonly number[] = [],
 	missingFiles: readonly string[] = [],
+	reconsiderFiles: readonly string[] = [],
 ): string {
 	return [
 		"",
@@ -229,6 +230,19 @@ export function renderChecklistSuffix(
 					"",
 					"Abra cada um (ou registre o motivo real em `skipped`: `budget`, `truncated`",
 					"ou `fora do fluxo`). Não declare arquivo que você não abriu.",
+					"",
+				]
+			: []),
+		...(reconsiderFiles.length > 0
+			? [
+					"Arquivos que você declarou fora do recorte acima do limite:",
+					"",
+					...reconsiderFiles.map((entry) => `- \`${entry}\``),
+					"",
+					"Para cada um: **abra o arquivo e decida**. Se a mudança está na alçada das",
+					"suas regras, mova para `reviewedFiles` e reporte o achado; se realmente não",
+					"se aplica, mantenha em `skipped` com motivo concreto (o harness sinaliza",
+					"cobertura frágil, não bloqueia).",
 					"",
 				]
 			: []),

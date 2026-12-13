@@ -4,7 +4,8 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { allowedSkipped, summarizeDomains } from "../core/engine/finalize-pipeline";
+import { allowedSkipped } from "../core/defaults";
+import { summarizeDomains } from "../core/engine/finalize-pipeline";
 import {
 	RESUME_MAX_CHARS,
 	type ResumeClassification,
@@ -197,6 +198,32 @@ describe("allowedSkipped", () => {
 	});
 });
 
+describe("renderReviewResume — cobertura frágil", () => {
+	test("marca ⚠️ no skipped acima do teto, sem mudar o status", () => {
+		const md = renderReviewResume({
+			branch: "feat/x",
+			date: "2026-12-13",
+			classification,
+			findings: [],
+			domains: [
+				{
+					id: "backend",
+					name: "Backend",
+					findings: 3,
+					reviewedFiles: 9,
+					expectedFiles: 22,
+					skippedFiles: 13,
+					skippedOverCap: true,
+				},
+			],
+		});
+		expect(md).toContain("| Backend | 3 | 9/22 | ⚠️ 13 |");
+		expect(md).toContain("acima de 20% do escopo");
+		// Aviso não rebaixa a conclusão para "incompleta".
+		expect(md).not.toContain("Revisão incompleta");
+	});
+});
+
 describe("summarizeDomains", () => {
 	test("espera o recorte do brief: patch + índice 'passar os olhos'", () => {
 		const domains = summarizeDomains(
@@ -233,6 +260,7 @@ describe("summarizeDomains", () => {
 			skippedFiles: 1,
 			undeclaredFiles: 1,
 			outOfScopeFiles: 5,
+			skippedOverCap: false,
 		});
 	});
 });

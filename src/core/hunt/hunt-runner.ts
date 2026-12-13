@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { type BusinessSummary, parseBusinessSummary } from "../business-summary";
+import { allowedSkipped } from "../defaults";
 import type { GeneralPlan } from "../engine/general-chunks";
 import { declaredFilePath, occurrenceKey } from "../finding-identity";
 import {
@@ -152,6 +153,8 @@ export type HuntWatchdogResult = {
 		undeclared: number;
 		/** Arquivos que o brief mandou para "Fora do recorte". */
 		outOfScope?: number;
+		/** `skipped` acima do teto: cobertura em profundidade desigual. */
+		skippedOverCap?: boolean;
 	};
 	/** Decisão sobre o modelo de intenção devolvido pelo `general`. */
 	business?: {
@@ -471,9 +474,10 @@ export class HuntRunner {
 				error: verdicts.ok ? undefined : verdicts.error,
 			});
 
-			// Cobertura do `general`: arquivos do brief sem revisão declarada.
+			// Cobertura do `general`: arquivos sem declaração **ou** `skipped` acima
+			// do teto (a passada recebe a lista e decide se revisa ou justifica).
 			// Sem esta passada, o revisor entregava 16/36 e a run fechava como done.
-			if (coverage.undeclared > 0) {
+			if (coverage.undeclared > 0 || coverage.skippedOverCap) {
 				this.emit({
 					type: "checklist",
 					watchdogId,
@@ -482,7 +486,12 @@ export class HuntRunner {
 					undeclared: coverage.undeclared,
 					status: "start",
 				});
-				const suffix = renderChecklistSuffix([], [], coverage.undeclaredFiles);
+				const suffix = renderChecklistSuffix(
+					[],
+					[],
+					coverage.undeclaredFiles,
+					coverage.skippedOverCap ? coverage.skippedFiles : [],
+				);
 				const coveragePass = accumulated.sessionId
 					? await this.executePass(watchdogId, suffix, {
 							resume: accumulated.sessionId,
@@ -528,7 +537,10 @@ export class HuntRunner {
 		if (
 			!isGeneral &&
 			this.options.checklist !== false &&
-			(missing.length > 0 || missingRules.length > 0 || coverage.undeclared > 0)
+			(missing.length > 0 ||
+				missingRules.length > 0 ||
+				coverage.undeclared > 0 ||
+				coverage.skippedOverCap)
 		) {
 			const costBefore = accumulated.costUsd ?? 0;
 			const turnsBefore = accumulated.numTurns ?? 0;
@@ -544,6 +556,7 @@ export class HuntRunner {
 				missing,
 				missingRules,
 				coverage.undeclaredFiles,
+				coverage.skippedOverCap ? coverage.skippedFiles : [],
 			);
 			// Sessão já tem o brief e as evidências: só pedimos os vereditos.
 			const second = accumulated.sessionId
@@ -696,6 +709,7 @@ export class HuntRunner {
 							skipped: coverage.skipped,
 							undeclared: coverage.undeclared,
 							outOfScope: coverage.outOfScope,
+							...(coverage.skippedOverCap ? { skippedOverCap: true } : {}),
 						}
 					: undefined,
 			business: businessDecision,
@@ -934,7 +948,15 @@ function mergeChunkResults(
 		rules: sumCoverage(results.map((item) => item.rules)),
 		checklist,
 		secondOpinion,
-		coverage: coverage.total > 0 ? coverage : undefined,
+		coverage:
+			coverage.total > 0
+				? {
+						...coverage,
+						...(coverage.skipped > allowedSkipped(coverage.total)
+							? { skippedOverCap: true }
+							: {}),
+					}
+				: undefined,
 		business,
 	};
 }
@@ -1004,9 +1026,12 @@ function coverageOf(
 	total: number;
 	reviewed: number;
 	skipped: number;
+	/** Entradas de `skipped` no escopo, com motivo (para reconsideração). */
+	skippedFiles: string[];
 	undeclared: number;
 	undeclaredFiles: string[];
 	outOfScope: number;
+	skippedOverCap: boolean;
 } {
 	const domain = new Set([...briefDomainFiles(brief), ...briefSkimFiles(brief)]);
 	const outOfScope = briefOverflowFiles(brief).length;
@@ -1015,18 +1040,27 @@ function coverageOf(
 			total: 0,
 			reviewed: 0,
 			skipped: 0,
+			skippedFiles: [],
 			undeclared: 0,
 			undeclaredFiles: [],
 			outOfScope,
+			skippedOverCap: false,
 		};
 	}
 	const reviewed = new Set(
 		report.reviewedFiles.map(normalizePath).filter((file) => domain.has(file)),
 	);
+	// Entradas com motivo (`arquivo (budget)`) — a lista vai para a passada de
+	// reconsideração quando o `skipped` passa do teto. Arquivo revisado na
+	// passada seguinte deixa de contar como pulado (o relatório é unido).
+	const skippedFiles = report.skipped.filter((entry) => {
+		const file = declaredFilePath(entry);
+		return file !== null && domain.has(file) && !reviewed.has(file);
+	});
 	const skipped = new Set(
-		report.skipped
+		skippedFiles
 			.map(declaredFilePath)
-			.filter((file): file is string => file !== null && domain.has(file)),
+			.filter((file): file is string => file !== null),
 	);
 	const undeclaredFiles = [...domain].filter(
 		(file) => !reviewed.has(file) && !skipped.has(file),
@@ -1035,9 +1069,13 @@ function coverageOf(
 		total: domain.size,
 		reviewed: reviewed.size,
 		skipped: skipped.size,
+		skippedFiles,
 		undeclared: undeclaredFiles.length,
 		undeclaredFiles,
 		outOfScope,
+		// Aviso (não gate): `skipped` alto deixa a cobertura desigual, mas não
+		// impede fechar a revisão.
+		skippedOverCap: skipped.size > allowedSkipped(domain.size),
 	};
 }
 

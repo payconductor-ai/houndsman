@@ -185,11 +185,12 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   hipótese a confirmar e **não** suprime achado. Decisão **sem `files`** é contexto do autor
   (não cobre achado pontual), e generalização ("todas", "sempre", "nunca") sem lista vira
   hipótese.
-- **`skipped` exige motivo e tem teto.** Arquivo em `skipped` sem motivo não conta como
-  cobertura (`skippedWithoutReason` no relatório) e o finalize limita `skipped` a 20% do
-  escopo por watchdog **e por grupo** (`MAX_SKIPPED_RATIO`, piso 3) — acima disso a run fica
-  `incomplete` e não fecha `review_done`. Sem isso o gate era contornado declarando "não
-  olhei" em massa.
+- **`skipped` exige motivo e tem teto (aviso).** Arquivo em `skipped` sem motivo não
+  conta como cobertura (`skippedWithoutReason` no relatório). Acima de 20% do escopo
+  (`MAX_SKIPPED_RATIO`, piso 3) o harness faz **uma passada de reconsideração** com a lista
+  (revisar ou justificar) e, se ainda ficar acima, o resumo marca `⚠️`, o `hunt-report` expõe
+  `skippedOverCap` e o manifesto grava `overSkipped` — **aviso**, não bloqueio: o gate que
+  trava continua sendo `undeclared` (arquivo nem declarado).
 - **Emergente que descreve uma regra herda o `ruleId`.** `core/rule-attribution.ts` casa o
   texto do achado com **uma única** regra do próprio watchdog (≥6 tokens significativos, ≥60%
   de sobreposição) e passa `basis: "rule"` — a severidade volta a vir do catálogo e o dedupe
