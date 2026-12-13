@@ -139,6 +139,30 @@ export function briefDomainFiles(brief: string): string[] {
 }
 
 /**
+ * Arquivos que o brief marcou como fora do recorte (orçamento/fluxo).
+ *
+ * Eles não entram na cobertura como "faltam": o subagente foi instruído a
+ * registrá-los em `skipped` sem lê-los.
+ */
+export function briefOverflowFiles(brief: string): string[] {
+	const lines = brief.split(/\r?\n/);
+	const files: string[] = [];
+	let inside = false;
+	for (const line of lines) {
+		if (/^##\s+Fora do recorte/i.test(line)) {
+			inside = true;
+			continue;
+		}
+		if (inside) {
+			if (/^##\s+/.test(line)) break;
+			const match = line.match(/^-\s+`([^`]+)`/);
+			if (match) files.push(normalizePath(match[1]));
+		}
+	}
+	return files;
+}
+
+/**
  * Fatos do projeto declarados pelo brief (`## Fatos do projeto`).
  *
  * Lê os bullets `- ` da seção e para no próximo `##`; `[]` quando o brief não

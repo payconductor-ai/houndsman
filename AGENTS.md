@@ -165,6 +165,10 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
 - **Intenção antes dos briefs.** O `prepare` sempre grava `business-summary.json` +
   `business-brief.md`. Com IA, a versão é `source: "ai"`; sem chave, o subagente (skill) ou o
   pré-passe maki (`houndsman hunt`) grava `source: "reviewer"`; o determinístico é o fallback.
+- **Decisão só suprime com proveniência.** Cada item de `decisions` carrega `provenance`:
+  `declared` (autor/descrição), `verified` (exige `evidence`) ou `inferred` (dedução do
+  código). `inferred` — e `verified` sem prova, rebaixado no parse — é renderizado como
+  hipótese a confirmar e **não** suprime achado.
 - **Composition root:** `HoundsmanEngine` injeta a config e os colaboradores (`GitRepository`,
   `FileClassifier`, `Verifier`, `FixBatchBuilder`). Pipelines não instanciam dependências
   diretamente; a CLI só conhece `Command`/`CommandRegistry`.
@@ -235,6 +239,9 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   assuntos distintos (um achado de testabilidade e um bug na mesma linha colapsam sob
   qualquer limiar de similaridade textual). `nearbyDuplicateGroups` só **avisa** no
   `--finalize`; a consolidação é decisão humana na triagem.
+- **Âncora não é equivalência.** No `compare` A/B, o mesmo trecho ancorado só casa como
+  “provável” com vocabulário compatível na descrição (ou mesma regra). Casamento é sinal
+  para conferir no código, nunca veredito.
 - **Revisão nunca lê `process.cwd()` implicitamente.** A raiz operacional vem do
   `HoundsmanEngine` (`root` = worktree ou clone principal) e é propagada por
   `ReviewContext`/`ReviewSession`. Módulos de negócio usam `ctx.root` e `ctx.git`.

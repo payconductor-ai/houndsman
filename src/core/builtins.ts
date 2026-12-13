@@ -39,6 +39,11 @@ export const generalWatchdog: WatchdogDefinition = defineWatchdog({
 		"Verifique propagação de credencial/conta/contexto em toda a cadeia (auth, token, split, subconta).",
 		"Percorra o ciclo de vida completo dos fluxos tocados: criação, renovação, cancelamento, retry e erro.",
 		"Confirme o identificador persistido contra a entidade que o contrato espera.",
+		"Ciclo que pode rodar 2× (retry, reentrega, webhook duplicado): o que dobra entre tentativas e o que é estável?",
+		"Estado/valor inicial novo × máquina de estados: ele satisfaz a pré-condição de cada transição e endpoint que o recebe?",
+		"Valor novo de enum/union × consumidores: procure `switch`, mapas e validações que assumem o conjunto anterior em todo o repositório.",
+		"Script de backfill × runtime: o predicado do backfill seleciona o mesmo conjunto que o runtime grava, e rodar 2× muda o resultado?",
+		"Dublê de teste (fake/stub) × implementação real: divergência de contrato entre os dois costuma esconder bug.",
 		"Só reporte gap com gatilho concreto, comportamento observado e invariante/regra violada.",
 	],
 	rules: [

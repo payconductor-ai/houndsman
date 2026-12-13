@@ -253,6 +253,17 @@ export class ReviewWorkArea {
 		return { reports, pending, warnings, coerced };
 	}
 
+	/** Conteúdo cru do relatório do watchdog (para auditoria no storage). */
+	readFindingRaw(id: string): string | null {
+		const path = this.findingFile(id);
+		if (!existsSync(path)) return null;
+		try {
+			return readFileSync(path, "utf8");
+		} catch {
+			return null;
+		}
+	}
+
 	/** Resumo do contexto gravado pelo subagente (null se ausente/inválido). */
 	readContextSummary(): ContextSummary | null {
 		const path = this.contextPaths.summary;

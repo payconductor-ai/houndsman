@@ -118,6 +118,12 @@ A severidade é **derivada**, não escolhida pelo watchdog:
   *Escopo do diff (símbolos alterados)* no brief. Código fora delas é contexto — não é
   achado desta revisão. Se a alteração quebra código não alterado, ancore o finding na
   linha alterada que causou o problema.
+- **Veredito positivo não é finding.** “não há violação”, “verificada como ok” e
+  “está correto” pertencem a `rules`/`checks`; o motor descarta finding com esse texto.
+- **Ausência exige prova.** “não existe X”/“nenhum script” precisa de `evidence` com o
+  trecho ou a busca que comprova — e, se o arquivo está no brief, leia antes de concluir.
+- **Filtro que nunca casa** exige citar o valor gravado no caminho de criação
+  (`insert`/`update`); inferir do `WHERE` não basta.
 - Achado **sem linha** só quando for inerente à alteração (vira comentário de arquivo).
 - Não inventar achados — se não houver violação, o array fica vazio.
 

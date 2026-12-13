@@ -134,11 +134,13 @@ describe("buildComparison", () => {
 
 	test("mesmo trecho ancorado com outra regra vira provável", () => {
 		const snippet = "await chargeService.accumulate(charge, status);";
+		const message = "o acumulador perde a cobrança quando o provider falha";
 		const left = snapshot("A", [
 			finding("fa", {
 				rule: "Promover: toda falha conta na acumulação",
 				file: "src/a.ts",
 				line: 40,
+				message,
 				anchorSnippet: snippet,
 			}),
 		]);
@@ -147,6 +149,7 @@ describe("buildComparison", () => {
 				rule: "Evitar: status descartado no acumulador",
 				file: "src/a.ts",
 				line: 41,
+				message,
 				anchorSnippet: `  ${snippet}  `,
 			}),
 		]);
@@ -155,6 +158,34 @@ describe("buildComparison", () => {
 		expect(comparison.probable[0]?.reason).toBe("anchor");
 		expect(comparison.onlyA).toHaveLength(0);
 		expect(comparison.onlyB).toHaveLength(0);
+	});
+
+	test("trecho ancorado igual com assuntos distintos não casa", () => {
+		const snippet = "await chargeService.accumulate(charge, status);";
+		const left = snapshot("A", [
+			finding("fa", {
+				rule: "Testabilidade: faltou caso para o acumulador",
+				file: "src/a.ts",
+				line: 40,
+				message: "nenhum teste cobre a acumulação parcial do provider novo",
+				anchorSnippet: snippet,
+			}),
+		]);
+		const right = snapshot("B", [
+			finding("fb", {
+				rule: "Lógica: falha do provider é descartada",
+				file: "src/a.ts",
+				line: 41,
+				message:
+					"o status failed nunca entra no acumulador e a cobrança se perde",
+				anchorSnippet: snippet,
+			}),
+		]);
+		const comparison = buildComparison(left, right);
+		// Âncora sozinha não é equivalência: são assuntos diferentes no mesmo trecho.
+		expect(comparison.probable).toHaveLength(0);
+		expect(comparison.onlyA).toHaveLength(1);
+		expect(comparison.onlyB).toHaveLength(1);
 	});
 
 	test("descrições sobrepostas no mesmo arquivo viram provável", () => {
@@ -235,6 +266,21 @@ describe("buildComparison", () => {
 		expect(markdown).toContain("| Modelo de intenção (score) | — | 20 | — |");
 		expect(markdown).toContain("| Passadas extras (custo) | — | $0.0350 | — |");
 		expect(markdown).toContain("| Segunda opinião (findings) | — | 2 | — |");
+	});
+
+	test("custo por arquivo revisado evita ler queda de custo como ganho", () => {
+		const left: ReviewSnapshot = {
+			...snapshot("A", []),
+			costUsd: 0.5,
+			coverage: { watchdogs: 2, files: 20, overflow: 0 },
+		};
+		const right: ReviewSnapshot = {
+			...snapshot("B", []),
+			costUsd: 0.25,
+			coverage: { watchdogs: 2, files: 5, overflow: 0 },
+		};
+		const markdown = renderComparison(buildComparison(left, right));
+		expect(markdown).toContain("| Custo / arquivo revisado | $0.03 | $0.05 | — |");
 	});
 });
 

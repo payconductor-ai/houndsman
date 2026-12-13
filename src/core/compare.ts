@@ -93,7 +93,7 @@ export type ReviewComparison = {
 	onlyB: readonly ComparisonFinding[];
 	/** Mesmo defeito com identidade forte (fingerprint ou regra + arquivo). */
 	common: readonly ComparisonMatch[];
-	/** Provável mesmo defeito (trecho ancorado ou texto sobreposto). */
+	/** Provável mesmo defeito (trecho ancorado com texto compatível, ou texto sobreposto). */
 	probable: readonly ComparisonMatch[];
 	severityChanged: readonly { a: ComparisonFinding; b: ComparisonFinding }[];
 };
@@ -103,6 +103,16 @@ export type ReviewComparison = {
  * Abaixo disso, descrições diferentes no mesmo arquivo são achados distintos.
  */
 const TEXT_MATCH_RATIO = 0.6;
+
+/**
+ * Limiar mínimo de sobreposição textual para o trecho ancorado valer como
+ * casamento. O mesmo trecho pode abrigar assuntos distintos (um achado de
+ * testabilidade e um bug na mesma linha): âncora sozinha não é equivalência.
+ */
+const ANCHOR_TEXT_RATIO = 0.25;
+
+/** Tokens significativos que a âncora precisa compartilhar para corroborar. */
+const ANCHOR_SHARED_TOKENS = 3;
 
 /** Conta os achados por severidade. */
 export function countBySeverity(
@@ -218,6 +228,20 @@ function textSimilarityOf(a: ComparisonFinding, b: ComparisonFinding): number {
 	return overlapRatio(left, right);
 }
 
+/**
+ * Corroboração do trecho ancorado: exige vocabulário compartilhado de verdade.
+ * `overlapRatio` tem piso alto (near-duplicate) e não serve aqui.
+ */
+function anchorsAgree(a: ComparisonFinding, b: ComparisonFinding): boolean {
+	const left = textTokens(`${a.message} ${a.action ?? ""}`);
+	const right = textTokens(`${b.message} ${b.action ?? ""}`);
+	if (left.size === 0 || right.size === 0) return false;
+	let shared = 0;
+	for (const token of left) if (right.has(token)) shared++;
+	if (shared < ANCHOR_SHARED_TOKENS) return false;
+	return shared / Math.min(left.size, right.size) >= ANCHOR_TEXT_RATIO;
+}
+
 /** Melhor candidato de B para um achado de A (prioridade: regra → trecho → texto). */
 function bestCandidate(
 	finding: ComparisonFinding,
@@ -237,7 +261,10 @@ function bestCandidate(
 
 	const anchor = anchorOf(finding);
 	if (anchor) {
-		const byAnchor = sameFile.find((candidate) => anchorOf(candidate) === anchor);
+		const byAnchor = sameFile.find(
+			(candidate) =>
+				anchorOf(candidate) === anchor && anchorsAgree(finding, candidate),
+		);
 		if (byAnchor) return { b: byAnchor, reason: "anchor" };
 	}
 
@@ -275,6 +302,16 @@ function formatRatio(verified: number | undefined, expected: number | undefined)
 /** Custo em dólar (`$0.1234`). */
 function formatCost(value: number | undefined): string {
 	return value === undefined || !Number.isFinite(value) ? "—" : `$${value.toFixed(4)}`;
+}
+
+/**
+ * Custo por arquivo revisado — a métrica que impede ler queda de custo como
+ * ganho quando a cobertura também caiu.
+ */
+function costPerFile(cost: number | undefined, files: number | undefined): string {
+	if (cost === undefined || !Number.isFinite(cost)) return "—";
+	if (files === undefined || !Number.isFinite(files) || files <= 0) return "—";
+	return `$${(cost / files).toFixed(2)}`;
 }
 
 function formatDelta(
@@ -439,6 +476,11 @@ export function renderComparison(comparison: ReviewComparison): string {
 			"Custo",
 			a.costUsd !== undefined ? `$${a.costUsd.toFixed(4)}` : "—",
 			b.costUsd !== undefined ? `$${b.costUsd.toFixed(4)}` : "—",
+		),
+		metricRow(
+			"Custo / arquivo revisado",
+			costPerFile(a.costUsd, a.harness?.reviewedFiles ?? a.coverage.files),
+			costPerFile(b.costUsd, b.harness?.reviewedFiles ?? b.coverage.files),
 		),
 		"",
 		...matchSummary(comparison),

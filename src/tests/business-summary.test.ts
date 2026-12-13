@@ -171,6 +171,33 @@ describe("parseBusinessSummary", () => {
 		expect(summary?.decisions?.[1]?.rationale).toBeUndefined();
 		expect(summary?.nonGoals).toEqual(["não migra dados históricos"]);
 	});
+
+	test("proveniência: verified sem prova vira inferred e inferred não suprime", () => {
+		const summary = parseBusinessSummary({
+			intent: "Entregar o split",
+			decisions: [
+				{
+					text: "Cancelamento antes do início age assim",
+					provenance: "inferred",
+				},
+				{
+					text: "Migration gerada pelo CI",
+					provenance: "verified",
+					evidence: "db/migrations/0007_split.sql",
+				},
+				{ text: "Schema já aceita o valor", provenance: "verified" },
+				{ text: "Fire-and-forget declarado", provenance: "declared" },
+			],
+		});
+		expect(summary?.decisions?.map((decision) => decision.provenance)).toEqual([
+			"inferred",
+			"verified",
+			"inferred",
+			"declared",
+		]);
+		expect(summary?.decisions?.[1]?.evidence).toBe("db/migrations/0007_split.sql");
+		expect(summary?.decisions?.[2]?.evidence).toBeUndefined();
+	});
 });
 
 describe("renderBusinessLines", () => {
@@ -182,6 +209,7 @@ describe("renderBusinessLines", () => {
 				{
 					text: "Envio em fire-and-forget",
 					rationale: "latência do webhook",
+					provenance: "declared",
 				},
 			],
 		});
@@ -190,6 +218,25 @@ describe("renderBusinessLines", () => {
 		expect(lines).toContain("- não migra dados históricos");
 		expect(lines).toContain("**Decisões declaradas (não são achados):**");
 		expect(lines).toContain("- Envio em fire-and-forget — latência do webhook");
+	});
+
+	test("separar hipótese de decisão comprovada", () => {
+		const summary = parseBusinessSummary({
+			intent: "Entregar o split",
+			decisions: [
+				{ text: "Retry ausente", provenance: "verified", evidence: "src/a.ts:9" },
+				{ text: "Cancelamento antecipado é intencional" },
+			],
+		});
+		const lines = summary ? renderBusinessLines(summary).join("\n") : "";
+		expect(lines).toContain("**Decisões declaradas (não são achados):**");
+		expect(lines).toContain("- Retry ausente (prova: src/a.ts:9)");
+		expect(lines).toContain(
+			"**Hipóteses do código (confirmar — não suprimem achado):**",
+		);
+		expect(lines).toContain(
+			"- Cancelamento antecipado é intencional (sem prova: trate como suspeita)",
+		);
 	});
 });
 

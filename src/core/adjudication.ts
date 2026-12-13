@@ -19,7 +19,10 @@ import type { Finding, FindingCoercion, WatchdogReport } from "./report-builder"
 export type AdjudicationReason =
 	| "fora-do-escopo"
 	| "linha-inexistente"
-	| "evidencia-ausente";
+	| "evidencia-ausente"
+	| "veredito-positivo"
+	| "ausencia-sem-prova"
+	| "filtro-sem-prova";
 
 /** Achado descartado, com o motivo e o detalhe auditável. */
 export type AdjudicationRejection = {
@@ -52,6 +55,70 @@ export type Adjudication = {
 
 /** Tamanho mínimo da evidência normalizada para valer como prova literal. */
 const MIN_EVIDENCE = 6;
+
+/** Veredito positivo no texto: não é achado, é resultado de checklist. */
+const POSITIVE_VERDICT =
+	/\b(?:nao ha|sem|nenhuma)\s+(?:nenhuma\s+)?violacao|verificad[ao]\s+como\s+ok|esta\s+(?:correto|ok)|nao\s+e\s+um\s+achado|nao\s+representa\s+(?:uma\s+)?violacao/;
+
+/** Afirmação de ausência ("não existe X", "nenhum script"). */
+const ABSENCE_CLAIM =
+	/\b(?:nao existe|nao ha|nenhum|nenhuma|sem script|nao encontrad[oa])\b/;
+
+/** Afirmação de que um filtro/consulta nunca casa. */
+const FILTER_CLAIM =
+	/\b(?:nunca\s+(?:casa|exclui|retorna|considera)|filtro\s+.*\bnunca\b|where\s+.*\bnunca\b)/;
+
+/** Texto normalizado (sem acento/caixa) de regra + mensagem. */
+function claimText(finding: Finding): string {
+	return `${finding.rule} ${finding.message}`
+		.normalize("NFD")
+		.replace(/[\u0300-\u036f]/g, "")
+		.toLowerCase();
+}
+
+/** Evidência literal disponível e longa o bastante. */
+function hasEvidence(finding: Finding): boolean {
+	return normalizeLine(finding.evidence ?? "").length >= MIN_EVIDENCE;
+}
+
+/**
+ * Veredito positivo vazando como finding ("não há violação", "verificada como
+ * ok"). O resultado pertence a `checks`/`rules`, não à triagem.
+ */
+function positiveVerdictRejection(
+	finding: Finding,
+): { reason: AdjudicationReason; detail?: string } | undefined {
+	if (!POSITIVE_VERDICT.test(claimText(finding))) return undefined;
+	return {
+		reason: "veredito-positivo",
+		detail: "texto contém veredito positivo; o resultado pertence ao checklist",
+	};
+}
+
+/**
+ * Afirmação de ausência/filtro sem prova literal. Uma busca ("não existe X") ou
+ * um "o filtro nunca casa" precisa citar o trecho/comando que sustenta a
+ * conclusão — caso contrário é inferência, não achado.
+ */
+function claimRejection(
+	finding: Finding,
+): { reason: AdjudicationReason; detail?: string } | undefined {
+	if (hasEvidence(finding)) return undefined;
+	const text = claimText(finding);
+	if (ABSENCE_CLAIM.test(text)) {
+		return {
+			reason: "ausencia-sem-prova",
+			detail: "afirmação de ausência sem evidência da busca/trecho",
+		};
+	}
+	if (FILTER_CLAIM.test(text)) {
+		return {
+			reason: "filtro-sem-prova",
+			detail: "afirmação de filtro que nunca casa sem evidência do valor gravado",
+		};
+	}
+	return undefined;
+}
 
 /** Linhas do arquivo (mesma quebra usada pela âncora). */
 function lineCount(content: string): number {
@@ -134,10 +201,14 @@ export function adjudicateReports(
 
 	const kept = reports.map((report) => {
 		const findings = report.findings.filter((finding) => {
+			const verdict = positiveVerdictRejection(finding);
+			const claim = claimRejection(finding);
 			const evidence = checkEvidence
 				? evidenceRejection(finding, options.readFile)
 				: undefined;
 			const rejection =
+				verdict ??
+				claim ??
 				evidence ??
 				(checkScope
 					? scopeRejection(finding, options.scope, deleted)
@@ -170,6 +241,12 @@ function reasonLabel(reason: AdjudicationReason, count: number): string {
 			return `${count} com linha inexistente`;
 		case "evidencia-ausente":
 			return `${count} sem evidência literal`;
+		case "veredito-positivo":
+			return `${count} com veredito positivo`;
+		case "ausencia-sem-prova":
+			return `${count} de ausência sem prova`;
+		case "filtro-sem-prova":
+			return `${count} de filtro sem prova`;
 	}
 }
 

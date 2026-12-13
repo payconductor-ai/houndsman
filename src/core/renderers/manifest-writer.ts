@@ -55,9 +55,39 @@ export type ManifestBusiness = {
 	states: number;
 };
 
-/** Correções aplicadas na leitura dos findings (ingestão tolerante). */
+/** Finding descartado na consolidação (com motivo auditável). */
+export type ManifestDropped = {
+	watchdogId: string;
+	file: string;
+	rule: string;
+	line?: number;
+	reason: string;
+	detail?: string;
+};
+
+/** Cobertura efetiva de um watchdog (mesma expectativa do brief). */
+export type ManifestCoverage = {
+	watchdogId: string;
+	expected: number;
+	reviewed: number;
+	skipped: number;
+	undeclared: number;
+	outOfScope: number;
+};
+
+/** Rastreabilidade da ingestão: bruto → persistido, descartes e cobertura. */
 export type ManifestIngest = {
 	coerced: FindingCoercion[];
+	/** Findings brutos lidos dos relatórios. */
+	raw?: number;
+	/** Findings únicos persistidos na triagem. */
+	persisted?: number;
+	/** Descartes (adjudicação/ingestão) com motivo. */
+	dropped?: ManifestDropped[];
+	/** Colapsos do dedupe. */
+	dedupe?: { collapsedByRule: number; collapsedByAnchor: number };
+	/** Cobertura por watchdog (arquivos do brief vs declarados). */
+	coverage?: ManifestCoverage[];
 };
 
 /** Recorte efetivo de um brief (orçamento padrão ou recorte por fluxo). */
@@ -159,8 +189,12 @@ export class ManifestWriter {
 				: { summarized: false, source: null },
 			business: business ?? null,
 			ingestion:
-				ingest && ingest.coerced.length > 0
-					? { coerced: ingest.coerced }
+				ingest &&
+				(ingest.coerced.length > 0 ||
+					(ingest.dropped?.length ?? 0) > 0 ||
+					ingest.raw !== undefined ||
+					(ingest.coverage?.length ?? 0) > 0)
+					? ingest
 					: undefined,
 			jev: jev.available
 				? {

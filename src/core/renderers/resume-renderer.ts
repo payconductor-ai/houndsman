@@ -42,6 +42,10 @@ export type ResumeDomain = {
 	expectedFiles: number;
 	/** Arquivos do escopo declarados em `skipped` (não revisados por decisão). */
 	skippedFiles?: number;
+	/** Arquivos que o brief marcou como fora do recorte (orçamento/fluxo). */
+	outOfScopeFiles?: number;
+	/** Arquivos do brief sem `reviewedFiles` nem `skipped` (lacuna real). */
+	undeclaredFiles?: number;
 };
 
 export type ReviewResumeInput = {
@@ -63,8 +67,12 @@ export type ReviewResumeInput = {
 	note?: string;
 };
 
-const STATUS_BY_SEVERITY: Record<"blocking" | "attention" | "clean", string> = {
+const STATUS_BY_SEVERITY: Record<
+	"blocking" | "incomplete" | "attention" | "clean",
+	string
+> = {
 	blocking: "❌ Mudanças necessárias",
+	incomplete: "⚠️ Revisão incompleta (cobertura)",
 	attention: "⚠️ Aprovado com ressalvas",
 	clean: "✅ Aprovado",
 };
@@ -180,22 +188,23 @@ function coverageSection(domains: readonly ResumeDomain[]): string[] {
 	const lines = [
 		"## Cobertura por domínio",
 		"",
-		"| Domínio | Achados | Revisados | Fora do recorte | Faltam |",
-		"|---|---|---|---|---|",
+		"| Domínio | Achados | Revisados | Skipped | Fora do recorte | Faltam |",
+		"|---|---|---|---|---|---|",
 	];
 	for (const domain of domains) {
 		const skipped = domain.skippedFiles ?? 0;
-		const missing = Math.max(
-			0,
-			domain.expectedFiles - domain.reviewedFiles - skipped,
-		);
+		const outOfScope = domain.outOfScopeFiles ?? 0;
+		const missing =
+			domain.undeclaredFiles ??
+			Math.max(0, domain.expectedFiles - domain.reviewedFiles - skipped);
 		lines.push(
-			`| ${domain.name} | ${domain.findings} | ${domain.reviewedFiles}/${domain.expectedFiles} | ${skipped > 0 ? skipped : "—"} | ${missing > 0 ? missing : "—"} |`,
+			`| ${domain.name} | ${domain.findings} | ${domain.reviewedFiles}/${domain.expectedFiles} | ${skipped > 0 ? skipped : "—"} | ${outOfScope > 0 ? outOfScope : "—"} | ${missing > 0 ? missing : "—"} |`,
 		);
 	}
 	lines.push(
 		"",
-		"> `Faltam` = arquivos do escopo sem revisão e sem declaração em `skipped`.",
+		"> `Fora do recorte` = arquivos que o brief não pediu para revisar (orçamento/fluxo).",
+		"> `Faltam` = arquivos do brief sem `reviewedFiles` e sem `skipped`.",
 		"",
 	);
 	return lines;
@@ -234,12 +243,17 @@ function candidatesSection(
 export function renderReviewResume(input: ReviewResumeInput): string {
 	const blockers = input.findings.filter((f) => f.severity === "blocking").length;
 	const attention = input.findings.filter((f) => f.severity === "attention").length;
+	const incomplete = (input.domains ?? []).some(
+		(domain) => (domain.undeclaredFiles ?? 0) > 0,
+	);
 	const status =
 		blockers > 0
 			? STATUS_BY_SEVERITY.blocking
-			: attention > 0
-				? STATUS_BY_SEVERITY.attention
-				: STATUS_BY_SEVERITY.clean;
+			: incomplete
+				? STATUS_BY_SEVERITY.incomplete
+				: attention > 0
+					? STATUS_BY_SEVERITY.attention
+					: STATUS_BY_SEVERITY.clean;
 
 	const header = [
 		`# Resumo da revisão — ${input.branch}`,

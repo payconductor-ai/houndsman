@@ -38,6 +38,7 @@ import { mapPool } from "./pool";
 import {
 	type AtResolver,
 	briefDomainFiles,
+	briefOverflowFiles,
 	briefRules,
 	businessScore,
 	type CheckCoverage,
@@ -70,6 +71,8 @@ export type HuntEvent =
 			watchdogId: string;
 			missing: number;
 			missingRules: number;
+			/** Arquivos do brief sem revisão/skipped. */
+			undeclared?: number;
 			status: "start" | "done" | "failed";
 			error?: string;
 	  }
@@ -126,6 +129,8 @@ export type HuntWatchdogResult = {
 		status: "done" | "failed";
 		missing: number;
 		missingRules: number;
+		/** Arquivos do brief que ficaram sem revisão/skipped. */
+		undeclared?: number;
 		costUsd: number;
 		numTurns: number;
 	};
@@ -143,6 +148,8 @@ export type HuntWatchdogResult = {
 		reviewed: number;
 		skipped: number;
 		undeclared: number;
+		/** Arquivos que o brief mandou para "Fora do recorte". */
+		outOfScope?: number;
 	};
 	/** Decisão sobre o modelo de intenção devolvido pelo `general`. */
 	business?: {
@@ -386,6 +393,7 @@ export class HuntRunner {
 		let checks = first.checks;
 		let ruleChecks = first.ruleChecks;
 		let reviewerBusiness = first.reviewerBusiness;
+		let coverage = coverageOf(brief, report);
 
 		let checklist: HuntWatchdogResult["checklist"];
 		if (isGeneral && this.options.checklist !== false) {
@@ -422,6 +430,7 @@ export class HuntRunner {
 				status: verdicts.ok ? "done" : "failed",
 				missing: missingReviewItems(expected, checks).length,
 				missingRules: missingRuleChecks(expectedRules, ruleChecks).length,
+				undeclared: coverage.undeclared,
 				costUsd: (accumulated.costUsd ?? 0) - costBefore,
 				numTurns: (accumulated.numTurns ?? 0) - turnsBefore,
 			};
@@ -430,9 +439,61 @@ export class HuntRunner {
 				watchdogId,
 				missing: checklist.missing,
 				missingRules: checklist.missingRules,
+				undeclared: coverage.undeclared,
 				status: verdicts.ok ? "done" : "failed",
 				error: verdicts.ok ? undefined : verdicts.error,
 			});
+
+			// Cobertura do `general`: arquivos do brief sem revisão declarada.
+			// Sem esta passada, o revisor entregava 16/36 e a run fechava como done.
+			if (coverage.undeclared > 0) {
+				this.emit({
+					type: "checklist",
+					watchdogId,
+					missing: 0,
+					missingRules: 0,
+					undeclared: coverage.undeclared,
+					status: "start",
+				});
+				const suffix = renderChecklistSuffix([], [], coverage.undeclaredFiles);
+				const coveragePass = accumulated.sessionId
+					? await this.executePass(watchdogId, suffix, {
+							resume: accumulated.sessionId,
+						})
+					: await this.executePass(watchdogId, `${basePrompt}\n${suffix}`);
+				mergeMetrics(accumulated, coveragePass.metrics);
+				attempts += coveragePass.attempts;
+				if (coveragePass.ok) {
+					report = mergeReport(report, coveragePass.report);
+					checks = mergeChecks(checks, coveragePass.checks);
+					ruleChecks = mergeRuleChecks(ruleChecks, coveragePass.ruleChecks);
+					reviewerBusiness = richerBusiness(
+						reviewerBusiness,
+						coveragePass.reviewerBusiness,
+					);
+				}
+				coverage = coverageOf(brief, report);
+				checklist = {
+					status:
+						verdicts.ok && coveragePass.ok && coverage.undeclared === 0
+							? "done"
+							: "failed",
+					missing: missingReviewItems(expected, checks).length,
+					missingRules: missingRuleChecks(expectedRules, ruleChecks).length,
+					undeclared: coverage.undeclared,
+					costUsd: (accumulated.costUsd ?? 0) - costBefore,
+					numTurns: (accumulated.numTurns ?? 0) - turnsBefore,
+				};
+				this.emit({
+					type: "checklist",
+					watchdogId,
+					missing: checklist.missing,
+					missingRules: checklist.missingRules,
+					undeclared: coverage.undeclared,
+					status: checklist.status,
+					error: coveragePass.ok ? undefined : coveragePass.error,
+				});
+			}
 		}
 
 		const missing = missingReviewItems(expected, checks);
@@ -440,7 +501,7 @@ export class HuntRunner {
 		if (
 			!isGeneral &&
 			this.options.checklist !== false &&
-			(missing.length > 0 || missingRules.length > 0)
+			(missing.length > 0 || missingRules.length > 0 || coverage.undeclared > 0)
 		) {
 			const costBefore = accumulated.costUsd ?? 0;
 			const turnsBefore = accumulated.numTurns ?? 0;
@@ -449,9 +510,14 @@ export class HuntRunner {
 				watchdogId,
 				missing: missing.length,
 				missingRules: missingRules.length,
+				undeclared: coverage.undeclared,
 				status: "start",
 			});
-			const suffix = renderChecklistSuffix(missing, missingRules);
+			const suffix = renderChecklistSuffix(
+				missing,
+				missingRules,
+				coverage.undeclaredFiles,
+			);
 			// Sessão já tem o brief e as evidências: só pedimos os vereditos.
 			const second = accumulated.sessionId
 				? await this.executePass(watchdogId, suffix, {
@@ -469,11 +535,13 @@ export class HuntRunner {
 					reviewerBusiness,
 					second.reviewerBusiness,
 				);
+				coverage = coverageOf(brief, report);
 				this.emit({
 					type: "checklist",
 					watchdogId,
 					missing: missingReviewItems(expected, checks).length,
 					missingRules: missingRuleChecks(expectedRules, ruleChecks).length,
+					undeclared: coverage.undeclared,
 					status: "done",
 				});
 			} else {
@@ -482,18 +550,20 @@ export class HuntRunner {
 					watchdogId,
 					missing: missing.length,
 					missingRules: missingRules.length,
+					undeclared: coverage.undeclared,
 					status: "failed",
 					error: second.error,
 				});
 			}
 			checklist = {
-				status: second.ok ? "done" : "failed",
+				status: second.ok && coverage.undeclared === 0 ? "done" : "failed",
 				missing: second.ok
 					? missingReviewItems(expected, checks).length
 					: missing.length,
 				missingRules: second.ok
 					? missingRuleChecks(expectedRules, ruleChecks).length
 					: missingRules.length,
+				undeclared: coverage.undeclared,
 				costUsd: (accumulated.costUsd ?? 0) - costBefore,
 				numTurns: (accumulated.numTurns ?? 0) - turnsBefore,
 			};
@@ -573,9 +643,9 @@ export class HuntRunner {
 			watchdogId,
 			`${JSON.stringify({ ...report, rules: ruleChecks, checks }, null, 2)}\n`,
 		);
-		const coverage = summarizeChecks(expected, checks, resolveAt);
+		const checksCoverage = summarizeChecks(expected, checks, resolveAt);
 		const rulesCoverage = summarizeRuleChecks(expectedRules, ruleChecks, resolveAt);
-		const files = coverageOf(brief, report);
+		coverage = coverageOf(brief, report);
 		const done: HuntWatchdogResult = {
 			watchdogId,
 			status: "done",
@@ -587,11 +657,20 @@ export class HuntRunner {
 			numTurns: accumulated.numTurns,
 			costUsd: accumulated.costUsd,
 			usage: accumulated.usage,
-			checks: coverage.expected > 0 ? coverage : undefined,
+			checks: checksCoverage.expected > 0 ? checksCoverage : undefined,
 			rules: rulesCoverage.expected > 0 ? rulesCoverage : undefined,
 			checklist,
 			secondOpinion,
-			coverage: files.total > 0 ? files : undefined,
+			coverage:
+				coverage.total > 0
+					? {
+							total: coverage.total,
+							reviewed: coverage.reviewed,
+							skipped: coverage.skipped,
+							undeclared: coverage.undeclared,
+							outOfScope: coverage.outOfScope,
+						}
+					: undefined,
 			business: businessDecision,
 		};
 		this.emit({
@@ -804,22 +883,44 @@ function markCorroborated(findings: Finding[], first: readonly Finding[]): Findi
 function coverageOf(
 	brief: string,
 	report: WatchdogReport,
-): { total: number; reviewed: number; skipped: number; undeclared: number } {
+): {
+	total: number;
+	reviewed: number;
+	skipped: number;
+	undeclared: number;
+	undeclaredFiles: string[];
+	outOfScope: number;
+} {
 	const domain = new Set(briefDomainFiles(brief));
-	if (domain.size === 0) return { total: 0, reviewed: 0, skipped: 0, undeclared: 0 };
+	const outOfScope = briefOverflowFiles(brief).length;
+	if (domain.size === 0) {
+		return {
+			total: 0,
+			reviewed: 0,
+			skipped: 0,
+			undeclared: 0,
+			undeclaredFiles: [],
+			outOfScope,
+		};
+	}
 	const reviewed = new Set(
 		report.reviewedFiles.map(normalizePath).filter((file) => domain.has(file)),
-	).size;
+	);
 	const skipped = new Set(
 		report.skipped
 			.map(declaredFilePath)
 			.filter((file): file is string => file !== null && domain.has(file)),
-	).size;
+	);
+	const undeclaredFiles = [...domain].filter(
+		(file) => !reviewed.has(file) && !skipped.has(file),
+	);
 	return {
 		total: domain.size,
-		reviewed,
-		skipped,
-		undeclared: Math.max(0, domain.size - reviewed - skipped),
+		reviewed: reviewed.size,
+		skipped: skipped.size,
+		undeclared: undeclaredFiles.length,
+		undeclaredFiles,
+		outOfScope,
 	};
 }
 

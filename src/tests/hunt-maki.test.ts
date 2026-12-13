@@ -785,7 +785,10 @@ describe("harness — checklist de intenção", () => {
 
 	test("segunda opinião do general roda em sessão nova com os achados já cobertos", async () => {
 		const staging = makeWork(["general"]);
-		staging.work.writeBrief("general", briefWithFiles("general", ["src/alpha/a.ts"]));
+		staging.work.writeBrief(
+			"general",
+			briefWithFiles("general", ["src/general/a.ts"]),
+		);
 		const requests: { prompt: string; resume?: string }[] = [];
 		try {
 			let calls = 0;

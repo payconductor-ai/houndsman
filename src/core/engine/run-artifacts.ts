@@ -49,6 +49,46 @@ export class RunArtifacts {
 		}
 	}
 
+	/**
+	 * Recortes por watchdog gravados no manifesto do prepare (`files` selecionados
+	 * e contagem de `overflow`). O finalize usa a mesma expectativa do brief para
+	 * não divergir do `hunt-report`.
+	 */
+	manifestWatchdogs(): {
+		id: string;
+		files: string[];
+		overflow: number;
+	}[] {
+		const artifact = this.storage.readArtifact(this.review.id, "manifest.json");
+		if (!artifact) return [];
+		try {
+			const parsed = JSON.parse(artifact.content) as {
+				watchdogs?: {
+					id?: unknown;
+					files?: unknown;
+					overflow?: unknown;
+				}[];
+			};
+			return (parsed.watchdogs ?? []).flatMap((watchdog) => {
+				if (typeof watchdog.id !== "string") return [];
+				return [
+					{
+						id: watchdog.id,
+						files: Array.isArray(watchdog.files)
+							? watchdog.files.filter(
+									(file): file is string => typeof file === "string",
+								)
+							: [],
+						overflow:
+							typeof watchdog.overflow === "number" ? watchdog.overflow : 0,
+					},
+				];
+			});
+		} catch {
+			return [];
+		}
+	}
+
 	/** Reaproveita `ast`/`ai`/`business` do manifesto anterior. */
 	manifestExtras(): {
 		ast?: ManifestAst;

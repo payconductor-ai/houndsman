@@ -50,6 +50,57 @@ function options(overrides: Partial<AdjudicationOptions> = {}): AdjudicationOpti
 	};
 }
 
+describe("adjudicateReports — sanidade do finding", () => {
+	test("descarta veredito positivo publicado como finding", () => {
+		const result = adjudicateReports(
+			[
+				report([
+					finding({
+						line: 11,
+						message: "Regra verificada como ok — não há violação aqui.",
+					}),
+				]),
+			],
+			options(),
+		);
+		expect(result.reports[0]?.findings).toEqual([]);
+		expect(result.rejected[0]?.reason).toBe("veredito-positivo");
+	});
+
+	test("descarta ausência sem evidência e mantém com prova", () => {
+		const semProva = finding({
+			line: 11,
+			message: "Não existe script de backfill para charges Scheduled.",
+		});
+		const comProva = finding({
+			line: 11,
+			message: "Não existe script de backfill para charges Scheduled.",
+			evidence: "linha 11",
+		});
+		const result = adjudicateReports([report([semProva, comProva])], options());
+		expect(result.rejected.map((item) => item.reason)).toEqual([
+			"ausencia-sem-prova",
+		]);
+		expect(result.reports[0]?.findings).toEqual([comProva]);
+	});
+
+	test("descarta 'filtro nunca casa' sem evidência do valor gravado", () => {
+		const result = adjudicateReports(
+			[
+				report([
+					finding({
+						line: 11,
+						message:
+							"O filtro em orders nunca casa porque o pedido não fica Scheduled.",
+					}),
+				]),
+			],
+			options(),
+		);
+		expect(result.rejected[0]?.reason).toBe("filtro-sem-prova");
+	});
+});
+
 describe("adjudicateReports — escopo", () => {
 	test("linha fora das faixas alteradas é descartada", () => {
 		const result = adjudicateReports([report([finding({ line: 2 })])], options());

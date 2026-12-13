@@ -384,8 +384,10 @@ describe("syncState", () => {
 				{ branch: "main", readFile: fileReader(before.cwd) },
 			);
 			const ids = Object.keys(state.findings);
+			// Chave numérica no objeto é ordenada pelo JS: escolha por conteúdo, não por posição.
+			const firstId = ids.find((id) => state.findings[id].line === 2);
+			if (!firstId) throw new Error("âncora da linha 2 esperada");
 			// A primeira ocorrência foi marcada para executar.
-			const firstId = ids[0];
 			applyFindingUpdate(state.findings[firstId], { decision: "execute" });
 
 			const result = syncState(state, fileReader(after.cwd));
@@ -421,13 +423,19 @@ describe("filterFindings / summarize", () => {
 				{ branch: "main", readFile: fileReader(project.cwd) },
 			);
 			const ids = Object.keys(state.findings);
-			applyFindingUpdate(state.findings[ids[0]], { decision: "execute" });
+			// Chave numérica no objeto é ordenada pelo JS: escolha por severidade.
+			const blockingId = ids.find(
+				(id) => state.findings[id].severity === "blocking",
+			);
+			const nitId = ids.find((id) => state.findings[id].severity === "nit");
+			if (!blockingId || !nitId) throw new Error("severidades esperadas");
+			applyFindingUpdate(state.findings[blockingId], { decision: "execute" });
 
 			expect(
 				filterFindings(state, { decision: "execute" }).map((f) => f.id),
-			).toEqual([ids[0]]);
+			).toEqual([blockingId]);
 			expect(filterFindings(state, { severity: "nit" }).map((f) => f.id)).toEqual([
-				ids[1],
+				nitId,
 			]);
 
 			const summary = summarize(state);

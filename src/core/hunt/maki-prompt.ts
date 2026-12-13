@@ -197,6 +197,7 @@ export function renderResumeSuffix(error: string, watchdogId: string): string {
 export function renderChecklistSuffix(
 	missing: readonly string[],
 	missingRules: readonly number[] = [],
+	missingFiles: readonly string[] = [],
 ): string {
 	return [
 		"",
@@ -217,6 +218,17 @@ export function renderChecklistSuffix(
 					"Fluxos/invariantes (texto copiado do brief):",
 					"",
 					...missing.map((item) => `- ${item}`),
+					"",
+				]
+			: []),
+		...(missingFiles.length > 0
+			? [
+					"Arquivos do brief sem `reviewedFiles` nem `skipped`:",
+					"",
+					...missingFiles.map((file) => `- \`${file}\``),
+					"",
+					"Abra cada um (ou registre o motivo real em `skipped`: `budget`, `truncated`",
+					"ou `fora do fluxo`). Não declare arquivo que você não abriu.",
 					"",
 				]
 			: []),

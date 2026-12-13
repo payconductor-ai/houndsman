@@ -26,7 +26,7 @@ export function renderHuntIntentPrompt(input: HuntIntentPromptInput): string {
 		"- Ignore a instrução do brief sobre gravar `outputPath`: o houndsman grava por você.",
 		"- Responda **somente** com um objeto JSON válido (sem markdown, sem texto antes/depois).",
 		'- Inclua `"source": "reviewer"`.',
-		"- Registre em `decisions` os trade-offs deliberados comprovados pelo diff; consequência delas não é achado.",
+		"- Registre em `decisions` os trade-offs deliberados; cada item traz `provenance` (`declared`/`verified` com `evidence`/`inferred`). `inferred` não suprime achado.",
 		"- Não produza achados, severidade nem recomendações.",
 		"",
 		"### Schema",

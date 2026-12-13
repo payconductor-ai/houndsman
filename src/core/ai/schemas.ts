@@ -106,6 +106,9 @@ export const BusinessSummarySchema = z.object({
 			z.object({
 				text: z.string().max(240),
 				rationale: z.string().max(240).optional(),
+				/** `inferred` não suprime achado; `verified` exige `evidence`. */
+				provenance: z.enum(["declared", "verified", "inferred"]).optional(),
+				evidence: z.string().max(200).optional(),
 				files: z.array(z.string().max(200)).max(20).optional(),
 			}),
 		)

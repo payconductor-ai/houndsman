@@ -112,10 +112,15 @@ function summarizeDomains(
 	reports: readonly WatchdogReport[],
 	classification: RunClassification,
 	nameOf: (id: string) => string,
+	selections: ReadonlyMap<string, { files: string[]; overflow: number }> = new Map(),
 ): ResumeDomain[] {
 	return reports
 		.map((report) => {
-			const expected = classification.watchdogs[report.watchdogId] ?? [];
+			// A expectativa é o recorte que o brief realmente pediu — não a lista
+			// inteira do domínio. Sem isso, o resume contava 36 e o hunt 16.
+			const selection = selections.get(report.watchdogId);
+			const expected =
+				selection?.files ?? classification.watchdogs[report.watchdogId] ?? [];
 			const coverage = coverageOf(report.reviewedFiles, expected);
 			return {
 				id: report.watchdogId,
@@ -128,6 +133,12 @@ function summarizeDomains(
 					report.skipped,
 					expected,
 				),
+				outOfScopeFiles: selection?.overflow ?? 0,
+				undeclaredFiles: unaccountedFiles(
+					report.reviewedFiles,
+					report.skipped,
+					expected,
+				).length,
 			};
 		})
 		.sort((a, b) => b.findings - a.findings || a.name.localeCompare(b.name));
@@ -189,6 +200,17 @@ export class FinalizePipeline {
 		const ingested = ctx.work.readFindings(activeIds);
 		const { pending, warnings } = ingested;
 		messages.push(...warnings);
+		// Auditoria: o relatório bruto de cada watchdog fica no storage antes de
+		// qualquer descarte/dedupe (o staging é limpo no final do ciclo).
+		for (const id of activeIds) {
+			const raw = ctx.work.readFindingRaw(id);
+			if (raw === null) continue;
+			ctx.storage.writeArtifact(ctx.review.id, {
+				name: `findings/${id}.json`,
+				kind: "finding-report",
+				content: raw.endsWith("\n") ? raw : `${raw}\n`,
+			});
+		}
 		// Adjudicação: antes do dedupe, descarta o achado que não se sustenta no
 		// escopo do diff ou no conteúdo atual do arquivo. O motivo vai para o
 		// manifesto (`ingestion.coerced`) — o descarte é auditável.
@@ -223,15 +245,22 @@ export class FinalizePipeline {
 		const manifestBusiness: ManifestBusiness | undefined = business
 			? { source: business.source, ...summarizeBusiness(business) }
 			: extras.business;
-		this.writeManifest(
+		const nameOf = (id: string): string => findWatchdog(config, id)?.name ?? id;
+		// A expectativa de cobertura é o recorte gravado no manifesto do prepare
+		// (o mesmo que o subagente recebeu), não a lista inteira do domínio.
+		const selections = new Map(
+			this.artifacts
+				.manifestWatchdogs()
+				.map((watchdog) => [
+					watchdog.id,
+					{ files: watchdog.files, overflow: watchdog.overflow },
+				]),
+		);
+		const coverageDomains = summarizeDomains(
+			reports,
 			classification,
-			activeIds,
-			pending,
-			jev,
-			extras.ast,
-			extras.ai,
-			manifestBusiness,
-			{ coerced },
+			nameOf,
+			selections,
 		);
 
 		if (pending.length > 0) {
@@ -329,7 +358,6 @@ export class FinalizePipeline {
 			head: opts.head,
 			headSha: classification.headSha,
 		});
-		writeRunStatus(ctx.storage, ctx.review.id, { status: "review_done" });
 
 		// `ignore` continua na triagem (UI), mas não entra no veredito humano.
 		const ignoredKeys = new Set(
@@ -352,8 +380,60 @@ export class FinalizePipeline {
 		const technical =
 			this.artifacts.technicalSummary() ??
 			this.artifacts.technicalFallback(classification);
-		const nameOf = (id: string): string => findWatchdog(config, id)?.name ?? id;
-		const domains = summarizeDomains(reportedReports, classification, nameOf);
+		const domains = summarizeDomains(
+			reportedReports,
+			classification,
+			nameOf,
+			selections,
+		);
+		const rawFindings = ingested.reports.reduce(
+			(sum, report) => sum + report.findings.length,
+			0,
+		);
+		const persistedFindings = Object.values(state.findings).filter(
+			(finding) => finding.present,
+		).length;
+		this.writeManifest(
+			classification,
+			activeIds,
+			pending,
+			jev,
+			extras.ast,
+			extras.ai,
+			manifestBusiness,
+			{
+				coerced,
+				raw: rawFindings,
+				persisted: persistedFindings,
+				dropped: [
+					...ingested.coerced
+						.filter((item) => item.field === "finding")
+						.map((item) => ({
+							watchdogId: "?",
+							file: item.file,
+							rule: "",
+							reason: item.reason,
+						})),
+					...adjudicated.rejected.map((item) => ({
+						watchdogId: item.watchdogId,
+						file: item.file,
+						rule: item.rule,
+						line: item.line,
+						reason: item.reason,
+						detail: item.detail,
+					})),
+				],
+				dedupe: deduped.stats,
+				coverage: coverageDomains.map((domain) => ({
+					watchdogId: domain.id,
+					expected: domain.expectedFiles,
+					reviewed: domain.reviewedFiles,
+					skipped: domain.skippedFiles ?? 0,
+					undeclared: domain.undeclaredFiles ?? 0,
+					outOfScope: domain.outOfScopeFiles ?? 0,
+				})),
+			},
+		);
 		// Resumo final — único artefato humano: negócio, técnico, cobertura e
 		// conclusão. Os achados ficam na triagem (storage/UI), não duplicados aqui.
 		ctx.storage.writeArtifact(ctx.review.id, {
@@ -384,38 +464,46 @@ export class FinalizePipeline {
 		);
 		messages.push("→ houndsman resume");
 
-		// Lacuna de cobertura: arquivos do escopo que ninguém declarou ter revisado.
-		const gaps = reports.flatMap((report) => {
-			const expected = classification.watchdogs[report.watchdogId] ?? [];
-			const missing = unaccountedFiles(
-				report.reviewedFiles,
-				report.skipped,
-				expected,
+		// Gate de cobertura: "faltam" são arquivos do brief que o watchdog não
+		// revisou nem declarou em `skipped`. Persistimos triagem/resumo para
+		// auditoria, mas não marcamos a run como `review_done`: o status continua
+		// `reviewing` para permitir retomar o watchdog e finalizar de novo.
+		const coverageGaps =
+			selections.size > 0
+				? coverageDomains.filter((domain) => (domain.undeclaredFiles ?? 0) > 0)
+				: [];
+		if (coverageGaps.length > 0) {
+			const total = coverageGaps.reduce(
+				(sum, gap) => sum + (gap.undeclaredFiles ?? 0),
+				0,
 			);
-			if (missing.length === 0) return [];
-			return [
-				{
-					id: report.watchdogId,
-					missing,
-					coverage: coverageOf(report.reviewedFiles, expected),
-				},
-			];
-		});
-		if (gaps.length > 0) {
-			const total = gaps.reduce((sum, gap) => sum + gap.missing.length, 0);
-			const detail = gaps
-				.map((gap) => {
-					const sample = gap.missing.slice(0, 3).join(", ");
-					const rest =
-						gap.missing.length > 3 ? ` (+${gap.missing.length - 3})` : "";
-					return `${nameOf(gap.id)} (${gap.coverage.reviewed}/${gap.coverage.expected}): ${sample}${rest}`;
-				})
+			const samples = reports.flatMap((report) => {
+				const selection = selections.get(report.watchdogId);
+				if (!selection) return [];
+				return unaccountedFiles(
+					report.reviewedFiles,
+					report.skipped,
+					selection.files,
+				)
+					.slice(0, 3)
+					.map((file) => `${report.watchdogId}:${file}`);
+			});
+			const detail = coverageGaps
+				.slice(0, 6)
+				.map(
+					(gap) =>
+						`${gap.name} (${gap.reviewedFiles}/${gap.expectedFiles}, faltam ${gap.undeclaredFiles})`,
+				)
 				.join("; ");
-			messages.push(
-				`Cobertura: ${total} arquivo(s) sem revisão declarada — ${detail}.`,
-			);
+			const error =
+				`Cobertura incompleta: ${total} arquivo(s) do brief sem revisão declarada — ${detail}. ` +
+				`${samples.length > 0 ? `Exemplos: ${samples.join(", ")}. ` : ""}` +
+				"Revise esses arquivos (ou registre-os em `skipped` com motivo) e rode `--finalize` de novo.";
+			messages.push(error);
+			throw new Error(error);
 		}
 
+		writeRunStatus(ctx.storage, ctx.review.id, { status: "review_done" });
 		// O staging já cumpriu o papel (briefs/findings/contexto estão no storage).
 		ctx.work.clean();
 

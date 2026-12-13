@@ -42,6 +42,15 @@ export type BusinessState = {
 	transitions?: string[];
 };
 
+/**
+ * Como a decisão foi comprovada — define se ela pode suprimir achado.
+ *
+ * - `declared`: o autor/descrição da PR declara a escolha.
+ * - `verified`: um artefato do diff comprova (migration, schema, config).
+ * - `inferred`: leitura do código sugeriu o trade-off; é hipótese, não suprime.
+ */
+export type DecisionProvenance = "declared" | "verified" | "inferred";
+
 /** Decisão/trade-off que o código assume deliberadamente (não é achado). */
 export type BusinessDecision = {
 	/** Decisão/trade-off que o código assume deliberadamente. */
@@ -50,6 +59,10 @@ export type BusinessDecision = {
 	rationale?: string;
 	/** Arquivos em que a decisão vale (para recortar por domínio). */
 	files?: string[];
+	/** Origem da decisão; ausente conta como `declared` (chamador explícito). */
+	provenance?: DecisionProvenance;
+	/** Prova da decisão `verified` (arquivo:linha, migration, config). */
+	evidence?: string;
 };
 
 /** Fonte do modelo de intenção. */
@@ -315,6 +328,31 @@ function normalizeList(
 	return items.length > 0 ? items : undefined;
 }
 
+const DECISION_PROVENANCE_ALIASES: Record<string, DecisionProvenance> = {
+	declared: "declared",
+	declarada: "declared",
+	author: "declared",
+	statement: "declared",
+	pr: "declared",
+	verified: "verified",
+	verificada: "verified",
+	verificado: "verified",
+	proof: "verified",
+	evidence: "verified",
+	inferred: "inferred",
+	inferida: "inferred",
+	inferido: "inferred",
+	guess: "inferred",
+	code: "inferred",
+};
+
+/** Prova declarada pelo modelo de intenção; ausente/desconhecida é `inferred`. */
+function normalizeDecisionProvenance(value: unknown): DecisionProvenance {
+	if (typeof value !== "string") return "inferred";
+	const key = value.trim().toLowerCase();
+	return DECISION_PROVENANCE_ALIASES[key] ?? "inferred";
+}
+
 /**
  * Valida/normaliza o `business-summary.json`. `null` quando não há conteúdo
  * útil (nem intenção, nem fluxo, nem contrato).
@@ -399,6 +437,13 @@ export function parseBusinessSummary(
 			const entry = item as Record<string, unknown>;
 			const text = typeof entry.text === "string" ? entry.text.trim() : "";
 			if (!text) continue;
+			const evidence =
+				typeof entry.evidence === "string"
+					? truncate(entry.evidence, 200)
+					: typeof entry.proof === "string"
+						? truncate(entry.proof, 200)
+						: undefined;
+			const provenance = normalizeDecisionProvenance(entry.provenance);
 			decisions.push({
 				text: truncate(text, 240),
 				rationale:
@@ -406,6 +451,10 @@ export function parseBusinessSummary(
 						? truncate(entry.rationale, 240)
 						: undefined,
 				files: normalizeList(entry.files, MAX_FILES_PER_FLOW, 200),
+				// `verified` sem prova é racionalização: rebaixa para hipótese.
+				provenance:
+					provenance === "verified" && !evidence ? "inferred" : provenance,
+				evidence,
 			});
 			if (decisions.length >= MAX_DECISIONS) break;
 		}
@@ -456,13 +505,31 @@ export function renderBusinessLines(
 			lines.push(`- ${truncate(item, 240)}`);
 		}
 	}
-	if (business.decisions && business.decisions.length > 0) {
+	const decisions = business.decisions ?? [];
+	const declared = decisions.filter((item) => item.provenance !== "inferred");
+	const inferred = decisions.filter((item) => item.provenance === "inferred");
+	if (declared.length > 0) {
 		lines.push("", "**Decisões declaradas (não são achados):**");
-		for (const decision of business.decisions.slice(0, limits.decisions ?? 4)) {
+		for (const decision of declared.slice(0, limits.decisions ?? 4)) {
 			const rationale = decision.rationale
 				? ` — ${truncate(decision.rationale, 200)}`
 				: "";
-			lines.push(`- ${truncate(decision.text, 240)}${rationale}`);
+			const proof =
+				decision.provenance === "verified" && decision.evidence
+					? ` (prova: ${truncate(decision.evidence, 160)})`
+					: "";
+			lines.push(`- ${truncate(decision.text, 240)}${rationale}${proof}`);
+		}
+	}
+	if (inferred.length > 0) {
+		lines.push("", "**Hipóteses do código (confirmar — não suprimem achado):**");
+		for (const decision of inferred.slice(0, limits.decisions ?? 4)) {
+			const rationale = decision.rationale
+				? ` — ${truncate(decision.rationale, 200)}`
+				: "";
+			lines.push(
+				`- ${truncate(decision.text, 240)}${rationale} (sem prova: trate como suspeita)`,
+			);
 		}
 	}
 	if (business.invariants.length > 0) {
@@ -517,7 +584,8 @@ export function renderBusinessLines(
  * Schema textual do output (repetido no brief e no harness maki).
  *
  * `decisions` registra escolhas deliberadas da PR — consequência direta delas
- * não é achado, no máximo `action`/`openQuestions`.
+ * não é achado, no máximo `action`/`openQuestions`. Só `declared`/`verified`
+ * suprimem; `inferred` é hipótese a confirmar.
  */
 export const BUSINESS_SUMMARY_SCHEMA = `{
   "intent": "o que a PR promete entregar (1 parágrafo)",
@@ -530,7 +598,7 @@ export const BUSINESS_SUMMARY_SCHEMA = `{
   ],
   "states": [{ "name": "estado", "transitions": ["A → B"] }],
   "nonGoals": ["fora do escopo"],
-  "decisions": [{ "text": "trade-off deliberado (NÃO é achado)", "rationale": "por quê", "files": ["caminho/relativo.ts"] }],
+  "decisions": [{ "text": "trade-off deliberado (NÃO é achado)", "rationale": "por quê", "provenance": "declared|verified|inferred", "evidence": "arquivo:linha/migration/config que prova (obrigatório em verified)", "files": ["caminho/relativo.ts"] }],
   "openQuestions": ["o que precisa ser confirmado"]
 }`;
 
@@ -593,8 +661,11 @@ export function buildBusinessBrief(input: BusinessBriefInput): string {
 		"4. **CONTRACTS** — capacidades/interfaces e os lados que precisam concordar.",
 		"5. **DECISIONS** — liste as decisões/trade-offs deliberados que o código assume",
 		"   e que **NÃO** devem virar achado (ex.: fire-and-forget proposital, migration",
-		"   gerada pelo CI, retry ausente por decisão). Só o que o diff/descrição comprova;",
-		"   dúvida → `openQuestions`.",
+		"   gerada pelo CI, retry ausente por decisão). Cada item precisa de `provenance`:",
+		"   `declared` (o autor/descrição declara), `verified` (artefato do diff comprova —",
+		"   exija `evidence` com arquivo/linha, migration ou config) ou `inferred` (você",
+		"   deduziu lendo o código). `inferred` **não** suprime achado: é hipótese a",
+		"   confirmar. Sem prova, use `openQuestions`.",
 		"6. **STATES** — estados e transições afetados.",
 		"",
 		"Use apenas o que estiver no diff/arquivos do escopo. Se algo não estiver claro,",
