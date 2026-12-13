@@ -32,7 +32,7 @@ src/alpha/**
 
 ## Como declarar a severidade
 
-- **Finding de regra:** copie \`rule\` exatamente como no brief. A severidade é a **declarada na regra** — outro valor é ignorado e corrigido pelo motor.
+- **Finding de regra:** informe \`ruleId\` (o identificador entre colchetes da regra) e copie \`rule\` do brief. A severidade é a **declarada na regra** — outro valor é ignorado e corrigido pelo motor.
 - **Finding emergente** (\`Lógica:\`/\`Domínio:\`): preencha \`impactClass\` — \`flow-break\` (fluxo/capacidade não honrada), \`contract-drift\` (contrato/estado divergente), \`degradation\` (borda/erro frágil) ou \`cosmetic\`.
 - \`blocking\` fora de regra continua exigindo \`scenario\` + \`evidence\`; sem os dois, o motor rebaixa para \`attention\`.
 
@@ -372,9 +372,11 @@ export type JevRuleSpec = {
 	criteria?: string[] | Record<string, string>;
 };
 
-/** Regra do watchdog: severidade + texto — o texto declara a polaridade
- *  (\`Promover:\` = deve acontecer; \`Evitar:\`/\`Não\`/\`Nunca\` = não deve acontecer). */
+/** Regra do watchdog: identidade estável + severidade + texto — o texto declara
+ *  a polaridade (\`Promover:\` = deve acontecer; \`Evitar:\`/\`Não\`/\`Nunca\` = não deve acontecer).
+ *  \`id\` (opcional) é o kebab-case único da regra no watchdog. */
 export type Rule = {
+	id?: string;
 	severity: Severity;
 	text: string;
 	jev?: JevRuleSpec;
@@ -657,11 +659,11 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
 [
   {
     "file": ".houndsman/core/skill/AUDIT-PROTOCOL.md",
-    "sha256": "190bc9f6417f54d0",
+    "sha256": "937826f766a85eae",
   },
   {
     "file": ".houndsman/core/skill/OUTPUT-FORMAT.md",
-    "sha256": "7f9a1127a8c47cf3",
+    "sha256": "0523fe42abfd1bd7",
   },
   {
     "file": ".houndsman/core/skill/README.md",
@@ -685,7 +687,7 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
   },
   {
     "file": ".houndsman/core/skill/train.md",
-    "sha256": "e2742937c6f943a5",
+    "sha256": "3a1cb332877f6636",
   },
   {
     "file": ".houndsman/core/skill/verify.md",
@@ -934,7 +936,7 @@ index 0000000..f4082f0
 
 ## Como declarar a severidade
 
-- **Finding de regra:** copie \`rule\` exatamente como no brief. A severidade é a **declarada na regra** — outro valor é ignorado e corrigido pelo motor.
+- **Finding de regra:** informe \`ruleId\` (o identificador entre colchetes da regra) e copie \`rule\` do brief. A severidade é a **declarada na regra** — outro valor é ignorado e corrigido pelo motor.
 - **Finding emergente** (\`Lógica:\`/\`Domínio:\`): preencha \`impactClass\` — \`flow-break\` (fluxo/capacidade não honrada), \`contract-drift\` (contrato/estado divergente), \`degradation\` (borda/erro frágil) ou \`cosmetic\`.
 - \`blocking\` fora de regra continua exigindo \`scenario\` + \`evidence\`; sem os dois, o motor rebaixa para \`attention\`.
 

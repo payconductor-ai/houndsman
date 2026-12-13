@@ -6,17 +6,41 @@
  * e lista o que apareceu/sumiu entre A e B.
  */
 
+import { normalizeLine } from "./finding-anchor";
+import {
+	isDistinctAnchor,
+	normalizeFindingPath,
+	overlapRatio,
+	ruleIdentityKey,
+	textTokens,
+} from "./finding-identity";
 import { SEVERITY_ORDER, type Severity } from "./types";
 
 /** Finding normalizado para a comparação. */
 export type ComparisonFinding = {
 	fingerprint: string;
 	rule: string;
+	/** Id estável da regra (`Rule.id`) quando o achado veio de uma regra. */
+	ruleId?: string;
 	severity: Severity;
 	file: string;
 	line?: number;
 	message: string;
+	/** Ação sugerida — texto auxiliar do casamento por similaridade. */
+	action?: string;
+	/** Trecho ancorado (sem a linha) — base do casamento por conteúdo. */
+	anchorSnippet?: string;
 	watchdogs: readonly string[];
+};
+
+/** Como dois achados das duas execuções foram casados. */
+export type MatchReason = "fingerprint" | "rule" | "anchor" | "text";
+
+/** Par casado entre A e B. `fingerprint`/`rule` são o mesmo defeito com segurança. */
+export type ComparisonMatch = {
+	a: ComparisonFinding;
+	b: ComparisonFinding;
+	reason: MatchReason;
 };
 
 /** Snapshot de uma execução (uma das pontas do A/B). */
@@ -67,9 +91,18 @@ export type ReviewComparison = {
 	b: ReviewSnapshot;
 	onlyA: readonly ComparisonFinding[];
 	onlyB: readonly ComparisonFinding[];
-	common: readonly { a: ComparisonFinding; b: ComparisonFinding }[];
+	/** Mesmo defeito com identidade forte (fingerprint ou regra + arquivo). */
+	common: readonly ComparisonMatch[];
+	/** Provável mesmo defeito (trecho ancorado ou texto sobreposto). */
+	probable: readonly ComparisonMatch[];
 	severityChanged: readonly { a: ComparisonFinding; b: ComparisonFinding }[];
 };
+
+/**
+ * Limiar de sobreposição textual para casar dois achados como **prováveis**.
+ * Abaixo disso, descrições diferentes no mesmo arquivo são achados distintos.
+ */
+const TEXT_MATCH_RATIO = 0.6;
 
 /** Conta os achados por severidade. */
 export function countBySeverity(
@@ -87,19 +120,46 @@ export function countBySeverity(
 
 /** Compara dois snapshots (ordem estável por severidade e caminho). */
 export function buildComparison(a: ReviewSnapshot, b: ReviewSnapshot): ReviewComparison {
-	const aByKey = new Map(a.findings.map((finding) => [finding.fingerprint, finding]));
 	const bByKey = new Map(b.findings.map((finding) => [finding.fingerprint, finding]));
-	const onlyA = a.findings.filter((finding) => !bByKey.has(finding.fingerprint));
-	const onlyB = b.findings.filter((finding) => !aByKey.has(finding.fingerprint));
-	const common: { a: ComparisonFinding; b: ComparisonFinding }[] = [];
+	const onlyA: ComparisonFinding[] = [];
+	const common: ComparisonMatch[] = [];
+	const probable: ComparisonMatch[] = [];
 	const severityChanged: { a: ComparisonFinding; b: ComparisonFinding }[] = [];
+	const matchedB = new Set<string>();
 
+	// Camada 1 — fingerprint exato: a identidade de conteúdo bate entre as runs.
 	for (const finding of a.findings) {
 		const other = bByKey.get(finding.fingerprint);
-		if (!other) continue;
-		common.push({ a: finding, b: other });
+		if (!other) {
+			onlyA.push(finding);
+			continue;
+		}
+		common.push({ a: finding, b: other, reason: "fingerprint" });
+		matchedB.add(other.fingerprint);
 		if (finding.severity !== other.severity) {
 			severityChanged.push({ a: finding, b: other });
+		}
+	}
+
+	// Camadas 2–5 — mesma regra (reancorada), mesmo trecho e texto sobreposto.
+	// A linha nunca identifica o achado: o mesmo defeito pode aparecer em outra
+	// linha, com outra regra ou com o texto reescrito.
+	const pool = b.findings.filter((finding) => !matchedB.has(finding.fingerprint));
+	const unmatchedA: ComparisonFinding[] = [];
+	for (const finding of onlyA) {
+		const match = bestCandidate(finding, pool);
+		if (!match) {
+			unmatchedA.push(finding);
+			continue;
+		}
+		pool.splice(pool.indexOf(match.b), 1);
+		if (match.reason === "rule") {
+			common.push({ a: finding, b: match.b, reason: "rule" });
+			if (finding.severity !== match.b.severity) {
+				severityChanged.push({ a: finding, b: match.b });
+			}
+		} else {
+			probable.push({ a: finding, b: match.b, reason: match.reason });
 		}
 	}
 
@@ -111,15 +171,24 @@ export function buildComparison(a: ReviewSnapshot, b: ReviewSnapshot): ReviewCom
 				(x.line ?? 0) - (y.line ?? 0) ||
 				x.rule.localeCompare(y.rule),
 		);
+	const sortMatches = (items: ComparisonMatch[]): ComparisonMatch[] =>
+		[...items].sort(
+			(x, y) =>
+				SEVERITY_ORDER.indexOf(x.a.severity) -
+					SEVERITY_ORDER.indexOf(y.a.severity) ||
+				x.a.file.localeCompare(y.a.file) ||
+				(x.a.line ?? 0) - (y.a.line ?? 0),
+		);
 
 	return {
 		branch: a.branch,
 		headSha: a.headSha ?? b.headSha,
 		a,
 		b,
-		onlyA: sortFindings(onlyA),
-		onlyB: sortFindings(onlyB),
-		common,
+		onlyA: sortFindings(unmatchedA),
+		onlyB: sortFindings(pool),
+		common: sortMatches(common),
+		probable: sortMatches(probable),
 		severityChanged: severityChanged.sort(
 			(x, y) =>
 				SEVERITY_ORDER.indexOf(x.a.severity) -
@@ -127,6 +196,58 @@ export function buildComparison(a: ReviewSnapshot, b: ReviewSnapshot): ReviewCom
 				x.a.file.localeCompare(y.a.file),
 		),
 	};
+}
+
+/** Chave de regra do achado: `ruleId` quando houver, senão o texto normalizado. */
+function ruleKeyOf(finding: ComparisonFinding): string {
+	const ruleId = finding.ruleId?.trim().toLowerCase();
+	if (ruleId) return `#${ruleId}`;
+	return ruleIdentityKey(finding.rule);
+}
+
+/** Trecho ancorado utilizável como identidade (curto/ruidoso não conta). */
+function anchorOf(finding: ComparisonFinding): string | null {
+	const snippet = finding.anchorSnippet ? normalizeLine(finding.anchorSnippet) : "";
+	return snippet && isDistinctAnchor(snippet) ? snippet : null;
+}
+
+/** Sobreposição textual das descrições (mesmo arquivo). */
+function textSimilarityOf(a: ComparisonFinding, b: ComparisonFinding): number {
+	const left = textTokens(`${a.message} ${a.action ?? ""}`);
+	const right = textTokens(`${b.message} ${b.action ?? ""}`);
+	return overlapRatio(left, right);
+}
+
+/** Melhor candidato de B para um achado de A (prioridade: regra → trecho → texto). */
+function bestCandidate(
+	finding: ComparisonFinding,
+	pool: readonly ComparisonFinding[],
+): { b: ComparisonFinding; reason: Exclude<MatchReason, "fingerprint"> } | null {
+	const path = normalizeFindingPath(finding.file);
+	const sameFile = pool.filter(
+		(candidate) => normalizeFindingPath(candidate.file) === path,
+	);
+	if (sameFile.length === 0) return null;
+
+	const ruleKey = ruleKeyOf(finding);
+	if (ruleKey) {
+		const byRule = sameFile.find((candidate) => ruleKeyOf(candidate) === ruleKey);
+		if (byRule) return { b: byRule, reason: "rule" };
+	}
+
+	const anchor = anchorOf(finding);
+	if (anchor) {
+		const byAnchor = sameFile.find((candidate) => anchorOf(candidate) === anchor);
+		if (byAnchor) return { b: byAnchor, reason: "anchor" };
+	}
+
+	let best: { b: ComparisonFinding; ratio: number } | null = null;
+	for (const candidate of sameFile) {
+		const ratio = textSimilarityOf(finding, candidate);
+		if (ratio < TEXT_MATCH_RATIO) continue;
+		if (!best || ratio > best.ratio) best = { b: candidate, ratio };
+	}
+	return best ? { b: best.b, reason: "text" } : null;
 }
 
 /** Duração legível (`820ms`, `12.3s`, `2m05s`). */
@@ -185,6 +306,42 @@ function findingList(title: string, findings: readonly ComparisonFinding[]): str
 	if (findings.length > shown.length) {
 		lines.push(`- … +${findings.length - shown.length} achado(s)`);
 	}
+	lines.push("");
+	return lines;
+}
+
+/** Resumo de como A e B foram casados (evita ler divergência de identidade). */
+function matchSummary(comparison: ReviewComparison): string[] {
+	const count = (reason: MatchReason): number =>
+		comparison.common.filter((match) => match.reason === reason).length +
+		comparison.probable.filter((match) => match.reason === reason).length;
+	const parts = [
+		count("fingerprint") > 0 ? `${count("fingerprint")} por fingerprint` : "",
+		count("rule") > 0 ? `${count("rule")} por regra (reancorado)` : "",
+		count("anchor") > 0 ? `${count("anchor")} por trecho` : "",
+		count("text") > 0 ? `${count("text")} por texto` : "",
+	].filter(Boolean);
+	if (parts.length === 0) return [];
+	return [
+		`**Casamento:** ${parts.join(" · ")}.`,
+		"Confirme os prováveis antes de tratá-los como divergência real.",
+		"",
+	];
+}
+
+/** Pares prováveis (mesmo arquivo, trecho ou texto) — não são divergência certa. */
+function probableList(matches: readonly ComparisonMatch[]): string[] {
+	if (matches.length === 0) return [];
+	const lines = [`## Prováveis — mesmo defeito? (${matches.length})`, ""];
+	for (const match of matches.slice(0, 20)) {
+		const lineA = match.a.line !== undefined ? `:${match.a.line}` : "";
+		const lineB = match.b.line !== undefined ? `:${match.b.line}` : "";
+		const reason = match.reason === "anchor" ? "mesmo trecho" : "texto parecido";
+		lines.push(
+			`- \`${match.a.file}${lineA}\` (${match.a.rule}) ↔ \`${match.b.file}${lineB}\` (${match.b.rule}) — ${reason}`,
+		);
+	}
+	if (matches.length > 20) lines.push(`- … +${matches.length - 20} par(es)`);
 	lines.push("");
 	return lines;
 }
@@ -284,6 +441,8 @@ export function renderComparison(comparison: ReviewComparison): string {
 			b.costUsd !== undefined ? `$${b.costUsd.toFixed(4)}` : "—",
 		),
 		"",
+		...matchSummary(comparison),
+		...probableList(comparison.probable),
 		...findingList("Só em B (novos)", comparison.onlyB),
 		...findingList("Só em A (não apareceram em B)", comparison.onlyA),
 	];

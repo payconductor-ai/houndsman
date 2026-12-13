@@ -134,9 +134,11 @@ export type JevRuleSpec = {
 	criteria?: string[] | Record<string, string>;
 };
 
-/** Regra do watchdog: severidade + texto — o texto declara a polaridade
- *  (\`Promover:\` = deve acontecer; \`Evitar:\`/\`Não\`/\`Nunca\` = não deve acontecer). */
+/** Regra do watchdog: identidade estável + severidade + texto — o texto declara
+ *  a polaridade (\`Promover:\` = deve acontecer; \`Evitar:\`/\`Não\`/\`Nunca\` = não deve acontecer).
+ *  \`id\` (opcional) é o kebab-case único da regra no watchdog. */
 export type Rule = {
+	id?: string;
 	severity: Severity;
 	text: string;
 	jev?: JevRuleSpec;

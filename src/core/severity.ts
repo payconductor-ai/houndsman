@@ -56,25 +56,52 @@ export function normalizeRuleText(text: string): string {
 		.trim()
 		.toLowerCase()
 		.replace(/^[-•]\s*/u, "")
+		.replace(/^(?:\d+[.)]\s+)?/u, "")
 		.replace(/^(blocking|attention|suggestion|nit)\s*[—–-]\s*/u, "")
+		.replace(/^\[[a-z0-9][a-z0-9-]*\]\s*/u, "")
 		.replace(/[.:;]+$/u, "")
 		.trim();
 }
 
-/** Regra declarada correspondente a um texto de finding. */
-export type DeclaredSeverity = { rule: Rule; severity: Severity };
+/** Regra declarada correspondente a um texto/`ruleId` de finding. */
+export type DeclaredSeverity = {
+	rule: Rule;
+	severity: Severity;
+	/** Como a regra foi localizada: identidade estável ou texto. */
+	matchedBy: "id" | "text";
+};
+
+/** Entre regras candidatas, a mais grave (empate preserva a primeira). */
+function mostSevere(rules: readonly Rule[]): Rule {
+	let best = rules[0] as Rule;
+	for (const rule of rules) {
+		if (severityRank(rule.severity) < severityRank(best.severity)) best = rule;
+	}
+	return best;
+}
 
 /**
- * Resolve a regra declarada que corresponde ao texto reportado.
+ * Resolve a regra declarada que corresponde ao achado.
  *
- * Exato primeiro; depois contenção (o modelo citou a regra inteira ou um trecho
- * com pelo menos `MIN_FRAGMENT_CHARS`). Empate entre watchdogs fica com a regra
- * mais grave — determinístico e coerente com o dedupe.
+ * `ruleId` primeiro (identidade estável — imune a paráfrase e a mudanças de
+ * texto); depois exato por texto; por fim contenção (o modelo citou a regra
+ * inteira ou um trecho com pelo menos `MIN_FRAGMENT_CHARS`). Empate entre
+ * watchdogs fica com a regra mais grave — determinístico e coerente com o dedupe.
  */
 export function resolveDeclaredSeverity(
 	ruleText: string,
 	rules: readonly Rule[],
+	ruleId?: string,
 ): DeclaredSeverity | null {
+	const id = ruleId?.trim().toLowerCase();
+	if (id) {
+		const byId = rules.filter((rule) => rule.id?.trim().toLowerCase() === id);
+		if (byId.length > 0) {
+			const best = mostSevere(byId);
+			return { rule: best, severity: best.severity, matchedBy: "id" };
+		}
+	}
+
 	const needle = normalizeRuleText(ruleText);
 	if (!needle) return null;
 
@@ -89,13 +116,8 @@ export function resolveDeclaredSeverity(
 			: candidates.filter((item) => isFragment(needle, item.text));
 	if (matches.length === 0) return null;
 
-	let best = matches[0].rule;
-	for (const item of matches) {
-		if (severityRank(item.rule.severity) < severityRank(best.severity)) {
-			best = item.rule;
-		}
-	}
-	return { rule: best, severity: best.severity };
+	const best = mostSevere(matches.map((item) => item.rule));
+	return { rule: best, severity: best.severity, matchedBy: "text" };
 }
 
 /** Contenção nos dois sentidos, exigindo fragmento longo o bastante. */
@@ -129,7 +151,13 @@ export type SeverityAnchoring = {
 	diverged: SeverityDivergence[];
 };
 
-type Resolution = { severity: Severity; source: SeveritySource };
+type Resolution = {
+	severity: Severity;
+	source: SeveritySource;
+	/** Regra declarada casada (fonte do texto canônico e do `ruleId`). */
+	rule?: Rule;
+	matchedBy?: "id" | "text";
+};
 
 /** Severidade declarada pelo motor (null = manter a emitida). */
 function resolveSeverity(finding: Finding, rules: readonly Rule[]): Resolution | null {
@@ -138,8 +166,15 @@ function resolveSeverity(finding: Finding, rules: readonly Rule[]): Resolution |
 		if (!isImpactClass(impact)) return null;
 		return { severity: SEVERITY_BY_IMPACT[impact], source: "impact" };
 	}
-	const declared = resolveDeclaredSeverity(finding.rule, rules);
-	return declared ? { severity: declared.severity, source: "rule" } : null;
+	const declared = resolveDeclaredSeverity(finding.rule, rules, finding.ruleId);
+	return declared
+		? {
+				severity: declared.severity,
+				source: "rule",
+				rule: declared.rule,
+				matchedBy: declared.matchedBy,
+			}
+		: null;
 }
 
 /**
@@ -185,8 +220,21 @@ export function anchorReports(
 			if (resolution.source === "rule") anchoring.anchored++;
 			else anchoring.classified++;
 
+			// Regra resolvida pelo `ruleId`: o texto do catálogo é a fonte da
+			// identidade — duas execuções passam a gerar o mesmo fingerprint mesmo
+			// quando o modelo parafraseia a regra.
+			const ruleId = resolution.rule?.id?.trim().toLowerCase();
+			const rule =
+				resolution.matchedBy === "id" && resolution.rule
+					? resolution.rule.text
+					: finding.rule;
+			const anchored =
+				(ruleId && ruleId !== finding.ruleId) || rule !== finding.rule
+					? { ...finding, rule, ruleId: ruleId ?? finding.ruleId }
+					: finding;
+
 			const severity = provenSeverity(finding, resolution);
-			if (severity === finding.severity) return finding;
+			if (severity === finding.severity) return anchored;
 
 			anchoring.diverged.push({
 				watchdogId: report.watchdogId,
@@ -196,7 +244,7 @@ export function anchorReports(
 				resolved: severity,
 				source: resolution.source,
 			});
-			return { ...finding, severity };
+			return { ...anchored, severity };
 		});
 		anchoring.reports.push({ ...report, findings });
 	}

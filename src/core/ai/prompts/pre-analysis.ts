@@ -35,7 +35,11 @@ export function preAnalysisPrompt(input: PreAnalysisPromptInput): string {
 		`Watchdog: ${input.name} (${input.watchdogId})`,
 		"",
 		"## Regras",
-		...input.rules.map((rule) => `- [${rule.severity}] ${rule.text}`),
+		...input.rules.map((rule) =>
+			rule.id
+				? `- [${rule.severity}] [${rule.id}] ${rule.text}`
+				: `- [${rule.severity}] ${rule.text}`,
+		),
 		"",
 		"## Arquivos e trechos alterados (diff)",
 		...input.files.flatMap((item) => [

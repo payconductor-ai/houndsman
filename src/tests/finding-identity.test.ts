@@ -81,6 +81,25 @@ describe("occurrenceKey", () => {
 		const key = occurrenceKey({ file: "a.ts", rule: "—" });
 		expect(key).toBe("a.ts|—");
 	});
+
+	test("ruleId vence o texto: paráfrase é o mesmo achado", () => {
+		const declared = occurrenceKey({
+			file: "src/pay.ts",
+			rule: "Nunca usar any",
+			ruleId: "Nunca-Usar-Any",
+		});
+		const paraphrased = occurrenceKey({
+			file: "src/pay.ts",
+			rule: "Não tipar com any",
+			ruleId: "nunca-usar-any",
+		});
+		expect(declared).toBe(paraphrased);
+		expect(declared).toBe("src/pay.ts|#nunca-usar-any");
+		// Sem id, o texto continua sendo a identidade.
+		expect(occurrenceKey({ file: "src/pay.ts", rule: "Nunca usar any" })).not.toBe(
+			declared,
+		);
+	});
 });
 
 describe("isDistinctAnchor", () => {

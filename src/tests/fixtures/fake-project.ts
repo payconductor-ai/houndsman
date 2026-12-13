@@ -16,9 +16,18 @@ export const alphaWatchdog = defineWatchdog({
 	scope: "src/alpha/**",
 	classify: [{ value: "^src/alpha/" }],
 	rules: [
-		{ severity: "blocking", text: "Nunca usar `any`.", jev: { kind: "noul" } },
-		{ severity: "attention", text: "Validar entrada do usuário." },
-		{ severity: "suggestion", text: "Evitar console.log." },
+		{
+			id: "nunca-usar-any",
+			severity: "blocking",
+			text: "Nunca usar `any`.",
+			jev: { kind: "noul" },
+		},
+		{
+			id: "validar-entrada-do-usuario",
+			severity: "attention",
+			text: "Validar entrada do usuário.",
+		},
+		{ id: "evitar-console-log", severity: "suggestion", text: "Evitar console.log." },
 	],
 	contextFiles: ["README.md"],
 });
@@ -36,11 +45,16 @@ export const betaWatchdog = defineWatchdog({
 	],
 	rules: [
 		{
+			id: "nunca-commitar-segredos",
 			severity: "blocking",
 			text: "Nunca commitar segredos.",
 			jev: { kind: "noul", instructions: "O estado contém segredo hardcoded?" },
 		},
-		{ severity: "attention", text: "Evitar código morto." },
+		{
+			id: "evitar-codigo-morto",
+			severity: "attention",
+			text: "Evitar código morto.",
+		},
 	],
 	contextFiles: ["README.md"],
 });

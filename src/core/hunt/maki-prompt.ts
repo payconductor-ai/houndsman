@@ -61,6 +61,7 @@ function outputSchema(
   "skipped": ["arquivo não lido + motivo"]${bookkeeping},
   "findings": [
     {
+      "ruleId": "id-da-regra (entre colchetes no brief)",
       "rule": "regra do brief",
       "severity": "blocking | attention | suggestion | nit",
       "file": "caminho/relativo.ts",
@@ -95,7 +96,7 @@ const CALIBRATION: readonly string[] = [
 	"`ok` exige `at` com `arquivo:linha` real (onde o item é implementado); sem localização comprovada, use `n/a`.",
 	"`gap` sem finding correspondente é inconsistência: ou inclua o finding, ou corrija o veredito.",
 	"O checklist cobre a **intenção**; ele não substitui as regras do brief — percorra cada regra nas linhas do escopo e reporte a violação.",
-	"`rule` nunca fica vazio: finding de regra copia o texto da regra do brief (sem o número); emergente usa `Lógica: <descrição>` ou `Domínio: <descrição>` (com `impactClass`).",
+	"`rule` nunca fica vazio: finding de regra copia o texto da regra do brief (sem o número) **e informa `ruleId`** (o id entre colchetes); emergente usa `Lógica: <descrição>` ou `Domínio: <descrição>` (com `impactClass`).",
 	"Calibre pelo impacto comprovado: dinheiro/credencial roteada para outra conta, cobrança perdida ou corrupção de estado, com `scenario` + `evidence` e linha no escopo, é `blocking`. Não rebaixe para `attention` só por incerteza — nesse caso reduza `confidence`.",
 	"Não pare no primeiro achado de um arquivo: fluxos de pagamento têm vários lados (criação, renovação, cancelamento, webhook, erro).",
 ];
@@ -112,7 +113,7 @@ const FLOW_CALIBRATION: readonly string[] = [
 	"Percorra os **caminhos irmãos** do fluxo e compare-os entre si: criação × renovação × cancelamento × webhook × retry/erro. Divergência de payload, credencial, split, id ou status entre irmãos é o achado mais comum e o mais caro.",
 	"Siga o **contrato até o consumidor**: mapa de status, enum, `Record<Enum, X>`, schema de model, tipo compartilhado. Um membro novo de enum sem consumidor atualizado quebra em tempo de compilação ou em runtime.",
 	"Procure **estado compartilhado**: campo de instância/módulo que guarda credencial, contexto ou id entre requisições, fallback silencioso para a credencial mestre e reset tardio.",
-	"`rule` nunca fica vazio: finding de regra copia o texto da regra do brief (sem o número); emergente usa `Lógica: <descrição>` ou `Domínio: <descrição>` (com `impactClass`).",
+	"`rule` nunca fica vazio: finding de regra copia o texto da regra do brief (sem o número) **e informa `ruleId`** (o id entre colchetes); emergente usa `Lógica: <descrição>` ou `Domínio: <descrição>` (com `impactClass`).",
 	"Calibre pelo impacto comprovado: dinheiro/credencial roteada para outra conta, cobrança perdida ou corrupção de estado, com `scenario` + `evidence` e linha no escopo, é `blocking`. Não rebaixe para `attention` só por incerteza — nesse caso reduza `confidence`.",
 	"Não pare no primeiro achado de um arquivo: fluxos de pagamento têm vários lados (criação, renovação, cancelamento, webhook, erro).",
 ];
@@ -133,7 +134,7 @@ export function renderHuntPrompt(input: HuntPromptInput): string {
 		"- `watchdogId` deve ser exatamente o id acima; use `findings: []` quando não houver achado.",
 		"- `line` deve estar dentro do escopo do diff descrito no brief.",
 		'- Fora de regra, use `basis: "logic" | "domain"`, com `scenario` + `evidence`; sem os dois a severidade máxima é `attention`.',
-		"- Finding de regra: copie `rule` do brief — a severidade é a declarada na regra. Emergente: declare `impactClass`; a severidade vem daí.",
+		"- Finding de regra: copie `rule` do brief e informe `ruleId` — a severidade é a declarada na regra. Emergente: declare `impactClass`; a severidade vem daí.",
 		...(business
 			? [
 					'- Inclua `businessSummary` (modelo de intenção reconstruído, `source: "reviewer"`) no JSON.',
@@ -301,7 +302,7 @@ export function renderAdversarialPrompt(input: AdversarialPromptInput): string {
 		"Regras da passada:",
 		"- Sem `scenario` + `evidence` o achado não passa de `attention`.",
 		"- Não repita os achados já cobertos acima e não invente para preencher classe.",
-		"- Achado de regra copia o texto da regra do brief; fora de regra use",
+		"- Achado de regra copia o texto da regra do brief e informa `ruleId`; fora de regra use",
 		"  `Lógica:`/`Domínio:` com `impactClass`.",
 		"",
 		"### Schema",

@@ -43,6 +43,7 @@ export type FindingRow = {
 	review_id: string;
 	short_id: string;
 	fingerprint: string;
+	rule_id: string | null;
 	watchdog_ids: string;
 	rule: string;
 	severity: string;
@@ -127,6 +128,7 @@ export function findingFromRow(row: FindingRow, history: HistoryRow[]): FindingS
 	return {
 		id: row.short_id,
 		fingerprint: row.fingerprint,
+		ruleId: row.rule_id ?? undefined,
 		watchdogIds: parseJson<string[]>(row.watchdog_ids) ?? [],
 		rule: row.rule,
 		severity: row.severity as Severity,

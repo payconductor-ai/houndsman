@@ -97,6 +97,98 @@ describe("buildComparison", () => {
 		expect(comparison.severityChanged[0].b.severity).toBe("blocking");
 	});
 
+	test("mesmo defeito em outra linha casa pela regra (reancorado)", () => {
+		const left = snapshot("A", [
+			finding("fa", { rule: "Evitar console.log.", file: "src/a.ts", line: 10 }),
+		]);
+		const right = snapshot("B", [
+			finding("fb", { rule: "Evitar   console.log", file: "src/a.ts", line: 128 }),
+		]);
+		const comparison = buildComparison(left, right);
+		expect(comparison.onlyA).toHaveLength(0);
+		expect(comparison.onlyB).toHaveLength(0);
+		expect(comparison.common).toHaveLength(1);
+		expect(comparison.common[0]?.reason).toBe("rule");
+	});
+
+	test("ruleId casa o mesmo defeito mesmo com texto parafraseado", () => {
+		const left = snapshot("A", [
+			finding("fa", {
+				ruleId: "evitar-console-log",
+				rule: "Evitar console.log.",
+				file: "src/a.ts",
+			}),
+		]);
+		const right = snapshot("B", [
+			finding("fb", {
+				ruleId: "evitar-console-log",
+				rule: "Remover log de depuração",
+				file: "src/a.ts",
+				line: 90,
+			}),
+		]);
+		const comparison = buildComparison(left, right);
+		expect(comparison.common[0]?.reason).toBe("rule");
+		expect(comparison.onlyA).toHaveLength(0);
+	});
+
+	test("mesmo trecho ancorado com outra regra vira provável", () => {
+		const snippet = "await chargeService.accumulate(charge, status);";
+		const left = snapshot("A", [
+			finding("fa", {
+				rule: "Promover: toda falha conta na acumulação",
+				file: "src/a.ts",
+				line: 40,
+				anchorSnippet: snippet,
+			}),
+		]);
+		const right = snapshot("B", [
+			finding("fb", {
+				rule: "Evitar: status descartado no acumulador",
+				file: "src/a.ts",
+				line: 41,
+				anchorSnippet: `  ${snippet}  `,
+			}),
+		]);
+		const comparison = buildComparison(left, right);
+		expect(comparison.probable).toHaveLength(1);
+		expect(comparison.probable[0]?.reason).toBe("anchor");
+		expect(comparison.onlyA).toHaveLength(0);
+		expect(comparison.onlyB).toHaveLength(0);
+	});
+
+	test("descrições sobrepostas no mesmo arquivo viram provável", () => {
+		const message =
+			"o acumulador ignora o status failed do provider antigo e perde a cobrança no fechamento";
+		const left = snapshot("A", [
+			finding("fa", {
+				rule: "Lógica: falha não acumulada",
+				file: "src/a.ts",
+				message,
+			}),
+		]);
+		const right = snapshot("B", [
+			finding("fb", {
+				rule: "Domínio: status failed descartado",
+				file: "src/a.ts",
+				line: 300,
+				message,
+			}),
+		]);
+		const comparison = buildComparison(left, right);
+		expect(comparison.probable[0]?.reason).toBe("text");
+	});
+
+	test("arquivos diferentes nunca casam, mesmo com a mesma regra", () => {
+		const left = snapshot("A", [finding("fa", { file: "src/a.ts" })]);
+		const right = snapshot("B", [finding("fb", { file: "src/b.ts" })]);
+		const comparison = buildComparison(left, right);
+		expect(comparison.common).toHaveLength(0);
+		expect(comparison.probable).toHaveLength(0);
+		expect(comparison.onlyA).toHaveLength(1);
+		expect(comparison.onlyB).toHaveLength(1);
+	});
+
 	test("conta por severidade", () => {
 		expect(a.bySeverity).toEqual({
 			blocking: 0,

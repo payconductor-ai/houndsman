@@ -185,9 +185,13 @@ function codeItem(value: string): string {
 	return `- \`${value}\``;
 }
 
-/** Linha de regra com número e emoji de severidade (o número é a identidade no checklist). */
+/**
+ * Linha de regra com número e emoji de severidade (o número é a identidade no
+ * checklist). O `id` entre colchetes é o valor de `ruleId` no JSON do finding.
+ */
 function ruleItem(rule: Rule, index: number): string {
-	return `- ${index}. ${SEVERITY_EMOJI[rule.severity]} **${rule.severity}** — ${rule.text}`;
+	const id = rule.id ? ` [\`${rule.id}\`]` : "";
+	return `- ${index}. ${SEVERITY_EMOJI[rule.severity]} **${rule.severity}** —${id} ${rule.text}`;
 }
 
 /**
@@ -198,7 +202,7 @@ function ruleItem(rule: Rule, index: number): string {
  * código de sair `blocking` numa review e `attention` na seguinte.
  */
 export const SEVERITY_GUIDE: readonly string[] = [
-	"- **Finding de regra:** copie `rule` exatamente como no brief. A severidade é a **declarada na regra** — outro valor é ignorado e corrigido pelo motor.",
+	"- **Finding de regra:** informe `ruleId` (o identificador entre colchetes da regra) e copie `rule` do brief. A severidade é a **declarada na regra** — outro valor é ignorado e corrigido pelo motor.",
 	"- **Finding emergente** (`Lógica:`/`Domínio:`): preencha `impactClass` — `flow-break` (fluxo/capacidade não honrada), `contract-drift` (contrato/estado divergente), `degradation` (borda/erro frágil) ou `cosmetic`.",
 	"- `blocking` fora de regra continua exigindo `scenario` + `evidence`; sem os dois, o motor rebaixa para `attention`.",
 ];

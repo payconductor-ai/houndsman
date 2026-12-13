@@ -147,10 +147,13 @@ function snapshotOf(
 		.map((finding) => ({
 			fingerprint: finding.fingerprint,
 			rule: finding.rule,
+			ruleId: finding.ruleId,
 			severity: finding.severity,
 			file: finding.file,
 			line: finding.line ?? undefined,
 			message: finding.message,
+			action: finding.action,
+			anchorSnippet: finding.anchor?.snippet,
 			watchdogs: finding.watchdogIds,
 		}));
 

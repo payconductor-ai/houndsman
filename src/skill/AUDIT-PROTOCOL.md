@@ -9,7 +9,7 @@ aplicadas em nenhuma parte do código) devem ser **removidas**, não apenas reba
 ## Entradas
 
 1. `.houndsman/watchdogs/<id>.ts` — `WATCHDOG_DEFINITIONS[<id>]` é a fonte única de verdade:
-   `description`, `scope`, `rules` (severidade + texto), `classify`, `contextFiles`,
+   `description`, `scope`, `rules` (`id` kebab-case + severidade + texto), `classify`, `contextFiles`,
    `reviewFocus`, `exclude`.
 
    > **Onde cada coisa vive:** a **regra** vive só em `rules`; `reviewFocus` = paths a priorizar;

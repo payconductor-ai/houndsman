@@ -13,7 +13,7 @@ import type { ClassificationResult } from "../file-classifier";
 import type { JevCandidatesFile } from "../jev";
 import { OUTPUT_FORMAT_PATH } from "../paths";
 import type { ProjectConfig } from "../project-config";
-import type { MergedFinding } from "../report-builder";
+import type { FindingCoercion, MergedFinding } from "../report-builder";
 import { systemClock } from "../services/clock";
 import type { ReviewRecord, StorageProvider } from "../storage/types";
 import type { ReviewWorkArea } from "../storage/work-area";
@@ -55,6 +55,11 @@ export type ManifestBusiness = {
 	states: number;
 };
 
+/** Correções aplicadas na leitura dos findings (ingestão tolerante). */
+export type ManifestIngest = {
+	coerced: FindingCoercion[];
+};
+
 /** Classificação enriquecida gravada pelo prepare (modo + incremental). */
 export type ManifestClassification = ClassificationResult & {
 	headSha?: string;
@@ -93,6 +98,7 @@ export class ManifestWriter {
 		ast?: ManifestAst,
 		ai?: ManifestAi,
 		business?: ManifestBusiness,
+		ingest?: ManifestIngest,
 	): void {
 		const view = Classification.from(classification);
 		const maxFilesPerBrief = this.project.maxFilesPerBrief;
@@ -138,6 +144,10 @@ export class ManifestWriter {
 				? { summarized: true, source: summary.source ?? null }
 				: { summarized: false, source: null },
 			business: business ?? null,
+			ingestion:
+				ingest && ingest.coerced.length > 0
+					? { coerced: ingest.coerced }
+					: undefined,
 			jev: jev.available
 				? {
 						available: true,

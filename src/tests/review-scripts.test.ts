@@ -125,15 +125,25 @@ describe("registry-check", () => {
 					...alphaWatchdog,
 					rules: [
 						{
+							id: "promover-validar-entrada",
 							severity: "blocking" as const,
 							text: "Promover: validar a entrada.",
 						},
-						{ severity: "attention" as const, text: "Evitar console.log." },
 						{
+							id: "evitar-console-log",
+							severity: "attention" as const,
+							text: "Evitar console.log.",
+						},
+						{
+							id: "nao-acessar-banco-em-rotas",
 							severity: "nit" as const,
 							text: "Não acessar o banco em rotas.",
 						},
-						{ severity: "nit" as const, text: "Nunca usar `any`." },
+						{
+							id: "nunca-usar-any",
+							severity: "nit" as const,
+							text: "Nunca usar `any`.",
+						},
 					],
 				},
 			},
@@ -158,6 +168,38 @@ describe("registry-check", () => {
 		};
 		const { warnings } = checkRegistry(config as typeof fakeHoundsmanConfig);
 		expect(warnings.some((w) => w.includes("duplicada"))).toBe(true);
+	});
+
+	test("id de regra inválido ou duplicado vira problema", () => {
+		const config = {
+			...fakeHoundsmanConfig,
+			watchdogs: {
+				...fakeHoundsmanConfig.watchdogs,
+				alpha: {
+					...alphaWatchdog,
+					rules: [
+						{
+							id: "Evitar Console",
+							severity: "attention" as const,
+							text: "Evitar console.log.",
+						},
+						{
+							id: "evitar-console-log",
+							severity: "attention" as const,
+							text: "Evitar debugger.",
+						},
+						{
+							id: "evitar-console-log",
+							severity: "nit" as const,
+							text: "Evitar alert.",
+						},
+					],
+				},
+			},
+		};
+		const { problems } = checkRegistry(config as typeof fakeHoundsmanConfig);
+		expect(problems.some((p) => p.includes("id inválido"))).toBe(true);
+		expect(problems.some((p) => p.includes("id duplicado"))).toBe(true);
 	});
 
 	test("mesma regra com severidades diferentes entre watchdogs gera aviso", () => {
@@ -609,7 +651,8 @@ describe("report-builder", () => {
 		expect(sanitizeBranch("main")).toBe("main");
 	});
 
-	test("parseWatchdogReport rejeita severidade inválida", () => {
+	test("parseWatchdogReport corrige severidade inválida em vez de descartar", () => {
+		const coercions: { field: string }[] = [];
 		const report = parseWatchdogReport(
 			{
 				watchdogId: "alpha",
@@ -624,8 +667,12 @@ describe("report-builder", () => {
 				],
 			},
 			"test",
+			() => {},
+			(coercion) => coercions.push(coercion),
 		);
-		expect(report?.findings).toHaveLength(0);
+		expect(report?.findings).toHaveLength(1);
+		expect(report?.findings[0].severity).toBe("attention");
+		expect(coercions.map((item) => item.field)).toContain("severity");
 	});
 
 	test("dedupeFindings mescla watchdogs e mantém a severidade mais grave", () => {
@@ -762,6 +809,7 @@ describe("houndsman brief", () => {
 		expect(brief).toContain("alpha");
 		expect(brief).toContain("findings/alpha.json");
 		expect(brief).toContain("Nunca usar `any`");
+		expect(brief).toContain("[`nunca-usar-any`] Nunca usar `any`.");
 		expect(brief).toContain("Arquivos do seu domínio (1)");
 	});
 

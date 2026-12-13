@@ -72,11 +72,19 @@ export function ruleIdentityKey(rule: string): string {
 /**
  * Chave de ocorrência: mesmo arquivo + mesma regra = **um** achado.
  *
- * Sem regra utilizável (texto vazio/pontuação) cai no texto cru em minúsculas —
- * nunca em chave vazia, que agruparia achados sem relação.
+ * Quando o finding traz o `ruleId` (identidade estável da regra), ele vence o
+ * texto: paráfrase não cria um achado novo. Sem `ruleId`, cai no texto
+ * normalizado — sem regra utilizável (texto vazio/pontuação), no texto cru em
+ * minúsculas (nunca em chave vazia, que agruparia achados sem relação).
  */
-export function occurrenceKey(finding: { file: string; rule: string }): string {
+export function occurrenceKey(finding: {
+	file: string;
+	rule: string;
+	ruleId?: string;
+}): string {
 	const path = normalizeFindingPath(finding.file);
+	const ruleId = finding.ruleId?.trim().toLowerCase();
+	if (ruleId) return `${path}|#${ruleId}`;
 	const rule =
 		ruleIdentityKey(finding.rule) ||
 		finding.rule.replace(/\s+/g, " ").trim().toLowerCase();

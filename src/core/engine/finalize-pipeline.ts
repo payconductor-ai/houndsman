@@ -17,6 +17,7 @@ import {
 	type ManifestAi,
 	type ManifestAst,
 	type ManifestBusiness,
+	type ManifestIngest,
 	ManifestWriter,
 } from "../renderers/manifest-writer";
 import { type ResumeDomain, renderReviewResume } from "../renderers/resume-renderer";
@@ -169,8 +170,13 @@ export class FinalizePipeline {
 
 		const messages: string[] = [];
 		const ingested = ctx.work.readFindings(activeIds);
-		const { pending, warnings } = ingested;
+		const { pending, warnings, coerced } = ingested;
 		messages.push(...warnings);
+		if (coerced.length > 0) {
+			messages.push(
+				`Ingestão: ${coerced.length} ajuste(s)/descarte(s) em findings (detalhe em manifest.json).`,
+			);
+		}
 		// Severidade é derivada (regra declarada ou classe de impacto), nunca a escolhida
 		// pelo watchdog: o mesmo código não pode sair `blocking` numa run e `attention`
 		// na seguinte. Divergências são corrigidas aqui e reportadas abaixo.
@@ -191,6 +197,7 @@ export class FinalizePipeline {
 			extras.ast,
 			extras.ai,
 			manifestBusiness,
+			{ coerced },
 		);
 
 		if (pending.length > 0) {
@@ -395,6 +402,7 @@ export class FinalizePipeline {
 		ast?: ManifestAst,
 		ai?: ManifestAi,
 		business?: ManifestBusiness,
+		ingest?: ManifestIngest,
 	): void {
 		new ManifestWriter(
 			this.ctx.storage,
@@ -402,6 +410,6 @@ export class FinalizePipeline {
 			this.ctx.work,
 			new ProjectConfig(this.config),
 			this.opts,
-		).write(classification, activeIds, pending, jev, ast, ai, business);
+		).write(classification, activeIds, pending, jev, ast, ai, business, ingest);
 	}
 }

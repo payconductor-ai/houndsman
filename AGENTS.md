@@ -220,11 +220,15 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
 - **A linha de um finding nunca é a identidade.** A identidade é o `fingerprint`
   (arquivo + regra normalizada + âncora de conteúdo) em `core/finding-anchor.ts`; a linha é
   cache, recalculada por `syncState`. Não volte a chavear por `(file, line)`.
+- **`Rule.id` é a identidade estável da regra.** Quando declarado, o watchdog devolve
+  `ruleId` no finding e o motor resolve a regra por ele antes do texto (severidade, texto
+  canônico). Ausente continua válido (casamento por texto), mas o `doctor` avisa; formato
+  inválido ou duplicata no mesmo watchdog é erro de configuração.
 - **Dedupe tem uma só chave.** `core/finding-identity.ts` é a única implementação de
-  `occurrenceKey` (arquivo + texto de regra normalizado, **sem a linha**) e
-  `ruleIdentityKey`; `dedupeFindings`, `mergeFindings` (hunt) e `mergeCarryover` delegam a
-  ela. Não recrie a chave local — foi assim que três cópias divergentes deixaram passar a
-  mesma regra violada em N trechos do mesmo arquivo.
+  `occurrenceKey` (arquivo + `ruleId`, ou texto de regra normalizado **sem a linha**, quando
+  não há id) e `ruleIdentityKey`; `dedupeFindings`, `mergeFindings` (hunt) e `mergeCarryover`
+  delegam a ela. Não recrie a chave local — foi assim que três cópias divergentes deixaram
+  passar a mesma regra violada em N trechos do mesmo arquivo.
 - **Paráfrase entre watchdogs não é mesclada automaticamente.** O mesmo trecho pode abrigar
   assuntos distintos (um achado de testabilidade e um bug na mesma linha colapsam sob
   qualquer limiar de similaridade textual). `nearbyDuplicateGroups` só **avisa** no

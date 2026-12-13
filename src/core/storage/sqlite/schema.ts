@@ -7,7 +7,7 @@
 
 import type { Database } from "bun:sqlite";
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS reviews (
@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS findings (
 	review_id TEXT NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
 	short_id TEXT NOT NULL,
 	fingerprint TEXT NOT NULL,
+	rule_id TEXT,
 	watchdog_ids TEXT NOT NULL,
 	rule TEXT NOT NULL,
 	severity TEXT NOT NULL,
@@ -139,6 +140,8 @@ export function migrate(db: Database, path: string): void {
 				["impact", "TEXT"],
 				["confidence", "REAL"],
 				["basis", "TEXT"],
+				// v6: identidade estável da regra no finding.
+				["rule_id", "TEXT"],
 			]);
 			// v5: variante A/B na identidade da review.
 			rebuildReviewsWithVariant(db);

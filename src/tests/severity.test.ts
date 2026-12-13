@@ -21,6 +21,7 @@ function declaredRules(): Rule[] {
 function finding(partial: Partial<Finding> & { rule: string }): Finding {
 	return {
 		rule: partial.rule,
+		ruleId: partial.ruleId,
 		severity: partial.severity ?? "attention",
 		file: partial.file ?? "src/alpha/a.ts",
 		line: partial.line,
@@ -54,6 +55,14 @@ describe("normalizeRuleText", () => {
 	test("colapsa espaços e ignora caixa", () => {
 		expect(normalizeRuleText("Evitar   CONSOLE.log")).toBe("evitar console.log");
 	});
+
+	test("ignora a numeração e o [id] da linha de regra do brief", () => {
+		expect(
+			normalizeRuleText(
+				"- 3. ⚠️ **attention** — [`evitar-console-log`] Evitar console.log.",
+			),
+		).toBe("evitar console.log");
+	});
 });
 
 describe("resolveDeclaredSeverity", () => {
@@ -61,6 +70,26 @@ describe("resolveDeclaredSeverity", () => {
 		expect(
 			resolveDeclaredSeverity("Nunca usar `any`.", declaredRules())?.severity,
 		).toBe("blocking");
+	});
+
+	test("casa pelo ruleId quando o texto foi parafraseado", () => {
+		const declared = resolveDeclaredSeverity(
+			"Não tipar com qualquer",
+			declaredRules(),
+			"nunca-usar-any",
+		);
+		expect(declared?.severity).toBe("blocking");
+		expect(declared?.matchedBy).toBe("id");
+		expect(declared?.rule.id).toBe("nunca-usar-any");
+	});
+
+	test("ruleId desconhecido cai para o casamento por texto", () => {
+		const declared = resolveDeclaredSeverity(
+			"Nunca usar `any`.",
+			declaredRules(),
+			"id-que-nao-existe",
+		);
+		expect(declared?.matchedBy).toBe("text");
 	});
 
 	test("casa quando o watchdog cita um trecho da regra", () => {
@@ -117,6 +146,25 @@ describe("anchorReports", () => {
 			source: "rule",
 			watchdogId: "alpha",
 		});
+	});
+
+	test("regra resolvida pelo ruleId adota o texto do catálogo", () => {
+		const anchoring = anchorReports(
+			[
+				report([
+					finding({
+						ruleId: "nunca-usar-any",
+						rule: "Não tipar com qualquer",
+						severity: "nit",
+					}),
+				]),
+			],
+			declaredRules(),
+		);
+		const anchored = anchoring.reports[0]?.findings[0];
+		expect(anchored?.severity).toBe("blocking");
+		expect(anchored?.rule).toBe("Nunca usar `any`.");
+		expect(anchored?.ruleId).toBe("nunca-usar-any");
 	});
 
 	test("finding de regra sem casamento mantém o valor e entra em unmatched", () => {

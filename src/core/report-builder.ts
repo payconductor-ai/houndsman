@@ -24,6 +24,8 @@ export type FindingBasis = "rule" | "logic" | "domain";
 export type Finding = {
 	/** Id curto do finding (preenchido no `--finalize`; usado pela triagem). */
 	id?: string;
+	/** Id estável da regra no watchdog (`Rule.id`) — resolve a regra sem depender do texto. */
+	ruleId?: string;
 	rule: string;
 	severity: Severity;
 	file: string;
@@ -149,26 +151,103 @@ export function reviewSlug(branch: string, variant?: string): string {
 	return `${base}--${label}-${shortHash(`${branch}\u0000${variant?.trim() ?? ""}`)}`;
 }
 
-function isFinding(value: unknown): value is Finding {
-	if (typeof value !== "object" || value === null) return false;
-	const f = value as Record<string, unknown>;
-	return (
-		typeof f.rule === "string" &&
-		typeof f.severity === "string" &&
-		VALID_SEVERITIES.has(f.severity) &&
-		typeof f.file === "string" &&
-		typeof f.message === "string" &&
-		typeof f.action === "string" &&
-		(f.line === undefined || typeof f.line === "number") &&
-		(f.scenario === undefined || typeof f.scenario === "string") &&
-		(f.impact === undefined || typeof f.impact === "string") &&
-		(f.confidence === undefined || typeof f.confidence === "number") &&
-		(f.basis === undefined ||
-			f.basis === "rule" ||
-			f.basis === "logic" ||
-			f.basis === "domain") &&
-		(f.impactClass === undefined || typeof f.impactClass === "string")
-	);
+/** Correção aplicada na leitura de um finding (registrada no manifesto). */
+export type FindingCoercion = {
+	/** Arquivo citado pelo finding (vazio quando o achado é descartado). */
+	file: string;
+	/** Campo do finding que foi corrigido. */
+	field: string;
+	/** Por que o valor emitido não foi aceito. */
+	reason: string;
+};
+
+type CoercionSink = (coercion: FindingCoercion) => void;
+
+/** Texto não vazio (sem espaços nas pontas) ou `undefined`. */
+function textOf(value: unknown): string | undefined {
+	return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/**
+ * Finding tolerante: o relatório do watchdog nunca é descartado por detalhe
+ * cosmético — cada correção é reportada para o manifesto.
+ *
+ * Descarte só acontece quando não há como identificar o achado (`file` ausente)
+ * ou quando não há `rule` nem `message`. `action` cai no `message` e `rule`
+ * cai no `message` (e vice-versa).
+ */
+function coerceFinding(item: unknown): {
+	finding: Finding;
+	coercions: FindingCoercion[];
+} | null {
+	if (typeof item !== "object" || item === null) return null;
+	const raw = item as Record<string, unknown>;
+
+	const file = textOf(raw.file);
+	const fileKey = file ?? "";
+	const coercions: FindingCoercion[] = [];
+	const note = (field: string, reason: string): void => {
+		coercions.push({ file: fileKey, field, reason });
+	};
+
+	if (!file) return null;
+	const message = textOf(raw.message);
+	const rule = textOf(raw.rule);
+	if (!rule && !message) return null;
+
+	if (!rule) note("rule", "ausente — usando 'message'");
+	if (!message) note("message", "ausente — usando 'rule'");
+
+	const resolvedRule = rule ?? (message as string);
+	const resolvedMessage = message ?? resolvedRule;
+
+	let action = textOf(raw.action);
+	if (!action) {
+		action = resolvedMessage;
+		note("action", "ausente — usando 'message'");
+	}
+
+	let severity = textOf(raw.severity);
+	if (!severity || !VALID_SEVERITIES.has(severity)) {
+		note("severity", `'${severity ?? ""}' inválida — derivada da regra/impactClass`);
+		severity = "attention";
+	}
+
+	let line: number | undefined;
+	if (typeof raw.line === "number" && Number.isFinite(raw.line)) {
+		line = raw.line;
+	} else if (typeof raw.line === "string" && /^\d+$/.test(raw.line.trim())) {
+		line = Number(raw.line.trim());
+		note("line", "string numérica convertida em número");
+	}
+
+	const basisRaw = textOf(raw.basis);
+	const basis =
+		basisRaw === "rule" || basisRaw === "logic" || basisRaw === "domain"
+			? basisRaw
+			: undefined;
+	if (basisRaw && !basis) {
+		note("basis", `'${basisRaw}' desconhecido — inferido pela regra`);
+	}
+
+	return {
+		coercions,
+		finding: {
+			ruleId: textOf(raw.ruleId)?.toLowerCase(),
+			rule: resolvedRule,
+			severity: severity as Severity,
+			file,
+			line,
+			message: resolvedMessage,
+			action,
+			evidence: textOf(raw.evidence),
+			scenario: textOf(raw.scenario),
+			impact: textOf(raw.impact),
+			impactClass: textOf(raw.impactClass),
+			confidence: typeof raw.confidence === "number" ? raw.confidence : undefined,
+			basis,
+		},
+	};
 }
 
 /** Infere a origem do finding pelo prefixo reservado da regra. */
@@ -198,6 +277,7 @@ export function normalizeFinding(
 	const normalized: Finding = {
 		...finding,
 		file: normalizeFindingPath(finding.file),
+		ruleId: finding.ruleId?.trim().toLowerCase() || undefined,
 		basis,
 		confidence,
 	};
@@ -220,6 +300,7 @@ export function parseWatchdogReport(
 	raw: unknown,
 	source: string,
 	onError: (message: string) => void = () => {},
+	onCoerce: CoercionSink = () => {},
 ): WatchdogReport | null {
 	if (typeof raw !== "object" || raw === null) {
 		onError(`[report-builder] ${source}: não é um objeto JSON`);
@@ -237,11 +318,22 @@ export function parseWatchdogReport(
 
 	const findings: Finding[] = [];
 	for (const item of obj.findings) {
-		if (!isFinding(item)) {
-			onError(`[report-builder] ${source}: finding inválido ignorado`);
+		const coerced = coerceFinding(item);
+		if (!coerced) {
+			const raw = (item ?? {}) as Record<string, unknown>;
+			const file = typeof raw.file === "string" ? raw.file : "";
+			onCoerce({
+				file,
+				field: "finding",
+				reason: "descartado: sem 'file' ou sem 'rule'/'message'",
+			});
+			onError(
+				`[report-builder] ${source}: finding sem 'file' ou sem 'rule'/'message' ignorado`,
+			);
 			continue;
 		}
-		findings.push(normalizeFinding(item, onError));
+		for (const coercion of coerced.coercions) onCoerce(coercion);
+		findings.push(normalizeFinding(coerced.finding, onError));
 	}
 
 	const paths = (value: unknown): string[] =>
@@ -339,6 +431,7 @@ function mergeDuplicate(existing: MergedFinding, incoming: MergedFinding): Merge
 		...preferred,
 		watchdogs,
 		occurrences: (existing.occurrences ?? 1) + (incoming.occurrences ?? 1),
+		ruleId: preferred.ruleId ?? other.ruleId,
 		line: preferred.line ?? other.line,
 		evidence: preferred.evidence ?? other.evidence,
 		scenario: preferred.scenario ?? other.scenario,

@@ -116,7 +116,7 @@ Cada informação tem o seu campo — não espelhe a regra em vários lugares:
 
 | Arquivo | Papel |
 |---|---|
-| `.houndsman/watchdogs/<id>.ts` | **Fonte de verdade**: `defineWatchdog` com `rules` (severidade + texto), `scope`, `description`, `reviewFocus`, `exclude`, `breakingChange`, `contextFiles`, `classify` |
+| `.houndsman/watchdogs/<id>.ts` | **Fonte de verdade**: `defineWatchdog` com `rules` (`id` kebab-case + severidade + texto), `scope`, `description`, `reviewFocus`, `exclude`, `breakingChange`, `contextFiles`, `classify` |
 | `.houndsman/watchdogs/index.ts` | `WATCHDOG_DEFINITIONS` — as **chaves definem os ids** (`WatchdogId`); `watchdogIds` é derivado |
 | `houndsman.config.ts` | `houndsmanConfig` do projeto — `projectName`, `storage`, `watchdogs`, `exclusions`, `docMappings` (descoberto em runtime) |
 | `.houndsman/exclusions.ts` | `EXCLUSION_PATTERNS` + `isExcluded` |
@@ -164,8 +164,8 @@ Regra que deve ser verificada automaticamente antes da revisão declara `jev`. �
 | `criteria` | em `choice`/`score` | Objeto `{ valor: rótulo }` para `choice`; lista de rótulos para `score` |
 
 ```ts
-{ severity: "blocking", text: "Import de TypeBox direto", jev: { kind: "noul" } }
-{ severity: "attention", text: "Repository com lógica", jev: { kind: "noul", instructions: "O repository tem lógica de negócio?" } }
+{ id: "avoid-import-typebox-direto", severity: "blocking", text: "Import de TypeBox direto", jev: { kind: "noul" } }
+{ id: "avoid-repository-com-logica", severity: "attention", text: "Repository com lógica", jev: { kind: "noul", instructions: "O repository tem lógica de negócio?" } }
 ```
 
 Não anotar todas as regras: o Jev custa uma chamada por arquivo. Reservar para as regras

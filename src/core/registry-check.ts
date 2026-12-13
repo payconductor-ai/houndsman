@@ -15,6 +15,9 @@ import { hasExplicitPolarity } from "./rule-text";
 import { normalizeRuleText } from "./severity";
 import type { Severity, WatchdogMeta } from "./types";
 
+/** Formato do `Rule.id`: kebab-case (sem acento, sem espaço). */
+const RULE_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 /** `id` da definição bate com a chave; `description` não vazio. */
 function checkDefinitions(config: HoundsmanConfig, problems: string[]): void {
 	for (const id of config.watchdogIds) {
@@ -200,6 +203,51 @@ function checkRulePolarity(config: HoundsmanConfig, warnings: string[]): void {
 				`Regra sem polaridade explícita em ${id} (rule-${index}): ${rule.text}`,
 			);
 		});
+	}
+}
+
+/**
+ * `id` das regras: identidade estável (`kebab-case`, única por watchdog).
+ *
+ * Ausente vira **aviso** (config antiga continua válida e o casamento por texto
+ * segue); formato inválido ou duplicata é **erro** de configuração — a
+ * identidade de triagem e o `compare` dependem dela.
+ */
+function checkRuleIds(
+	config: HoundsmanConfig,
+	problems: string[],
+	warnings: string[],
+): void {
+	const seenAcross = new Map<string, string[]>();
+	for (const id of config.watchdogIds) {
+		const def = config.watchdogs[id];
+		if (!def) continue;
+		const seen = new Set<string>();
+		def.rules.forEach((rule, index) => {
+			const ruleId = rule.id?.trim();
+			if (!ruleId) {
+				warnings.push(`Regra sem 'id' em ${id} (rule-${index}): ${rule.text}`);
+				return;
+			}
+			if (!RULE_ID_PATTERN.test(ruleId)) {
+				problems.push(
+					`id inválido em ${id} (rule-${index}): '${ruleId}' (esperado kebab-case)`,
+				);
+			}
+			if (seen.has(ruleId)) {
+				problems.push(`id duplicado em ${id} (rule-${index}): '${ruleId}'`);
+			}
+			seen.add(ruleId);
+			const owners = seenAcross.get(ruleId) ?? [];
+			owners.push(id);
+			seenAcross.set(ruleId, owners);
+		});
+	}
+	for (const [ruleId, owners] of seenAcross) {
+		if (owners.length < 2) continue;
+		warnings.push(
+			`id de regra '${ruleId}' repetido entre watchdogs (${owners.join(", ")}) — o motor casa pela mais grave.`,
+		);
 	}
 }
 
@@ -395,6 +443,7 @@ export function checkRegistry(config: HoundsmanConfig): {
 	checkEmergent(config, warnings);
 	checkRendering(problems);
 	checkRulePolarity(config, warnings);
+	checkRuleIds(config, problems, warnings);
 	checkRuleDuplication(config, warnings);
 	checkRuleSeverityConflicts(config, warnings);
 	checkMetadataPrecision(config, warnings);

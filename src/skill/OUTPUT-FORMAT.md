@@ -28,7 +28,8 @@ staging global da review:
   "skipped": [],
   "findings": [
     {
-      "rule": "Route acessando db",
+      "ruleId": "must-routes-route-ts-apenas-validam-entrada",
+      "rule": "Promover: routes (*-route.ts) apenas validam entrada, chamam service e retornam resposta.",
       "severity": "blocking",
       "file": "src/routes/order-route.ts",
       "line": 5,
@@ -53,7 +54,8 @@ staging global da review:
 | `reviewedFiles` | string[] | ✅ | Arquivos **do seu domínio** efetivamente revisados (subconjunto de `## Arquivos do seu domínio`; não inclua chamadores/importadores nem arquivos de outros domínios) |
 | `skipped` | string[] | ✅ | Arquivos do domínio que NÃO foram lidos + motivo |
 | `findings` | object[] | ✅ | Achados (vazio se nada encontrado) |
-| `findings[].rule` | string | ✅ | Regra violada (conforme o brief do watchdog) |
+| `findings[].ruleId` | string | — | Id estável da regra (entre colchetes no brief). Recomendado: o motor casa a regra por ele antes do texto |
+| `findings[].rule` | string | ✅ | Texto da regra (conforme o brief do watchdog) |
 | `findings[].severity` | `"blocking" \| "attention" \| "suggestion" \| "nit"` | ✅ | Severidade |
 | `findings[].file` | string | ✅ | Caminho relativo à raiz |
 | `findings[].line` | number | — | Linha do achado |
@@ -72,7 +74,7 @@ A severidade é **derivada**, não escolhida pelo watchdog:
 
 | Origem do finding | Fonte da severidade |
 |---|---|
-| Regra do brief (`rule` copiada) | `severity` **declarada na regra** — outro valor é ignorado e corrigido pelo motor |
+| Regra do brief (`ruleId`/`rule`) | `severity` **declarada na regra** — outro valor é ignorado e corrigido pelo motor |
 | Emergente (`Lógica:`/`Domínio:`) | `impactClass`, pela tabela abaixo |
 
 | `impactClass` | Quando usar | Severidade |
@@ -114,6 +116,11 @@ A severidade é **derivada**, não escolhida pelo watchdog:
   linha alterada que causou o problema.
 - Achado **sem linha** só quando for inerente à alteração (vira comentário de arquivo).
 - Não inventar achados — se não houver violação, o array fica vazio.
+
+> **Ingestão tolerante:** BOM/encoding não invalidam o arquivo; um finding sem `action` herda
+> o `message`, `rule`/`message` se completam e severidade inválida é derivada da regra ou do
+> `impactClass`. Cada correção — e cada descarte — vai para o `manifest.json`
+> (`ingestion.coerced`). Só é descartado o finding sem `file` ou sem `rule`/`message`.
 
 ## Findings emergentes (obrigatórios no `general`)
 

@@ -36,10 +36,15 @@ export const SEVERITY_EMOJI: Record<Severity, string> = {
  * explícita — `Promover:` (algo que DEVE acontecer) ou `Evitar:`/`Não`/`Nunca`
  * (algo que NÃO DEVE acontecer).
  *
+ * `id` (opcional) é a identidade estável da regra (kebab-case, única no
+ * watchdog): o watchdog a devolve em `ruleId` e o motor casa por ela antes do
+ * texto — paráfrase não muda a regra entre execuções.
+ *
  * `jev` (opcional) é a spec de pré-análise: quando presente, a regra vira uma
  * pergunta tipada enviada ao modelo no Passo 1.5.
  */
 export type Rule = {
+	id?: string;
 	severity: Severity;
 	text: string;
 	jev?: JevRuleSpec;

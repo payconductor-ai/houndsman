@@ -14,8 +14,13 @@ import { severityRank } from "../types";
  * Chave de dedupe: `(arquivo, regra)` sem a linha — a mesma regra violada em
  * outro trecho do arquivo continua sendo o mesmo achado.
  */
-function findingKey(finding: Pick<MergedFinding, "file" | "rule">): string {
+function findingKey(finding: Pick<MergedFinding, "file" | "rule" | "ruleId">): string {
 	return occurrenceKey(finding);
+}
+
+/** Chave só por texto — ponte quando o estado anterior ainda não tinha `ruleId`. */
+function textKey(finding: Pick<MergedFinding, "file" | "rule">): string {
+	return occurrenceKey({ file: finding.file, rule: finding.rule });
 }
 
 /**
@@ -31,6 +36,7 @@ export function buildCarryover(
 		.filter((finding) => finding.present && !changedPaths.has(finding.file))
 		.map((finding) => ({
 			id: finding.id,
+			ruleId: finding.ruleId,
 			rule: finding.rule,
 			severity: finding.severity,
 			file: finding.file,
@@ -54,8 +60,10 @@ export function mergeCarryover(
 	carryover: readonly MergedFinding[],
 ): MergedFinding[] {
 	const byKey = new Map(merged.map((finding) => [findingKey(finding), finding]));
+	const byText = new Map(merged.map((finding) => [textKey(finding), finding]));
 	for (const carried of carryover) {
-		const existing = byKey.get(findingKey(carried));
+		// `ruleId` primeiro; o texto é a ponte para state gravado antes do id.
+		const existing = byKey.get(findingKey(carried)) ?? byText.get(textKey(carried));
 		if (existing) {
 			for (const watchdog of carried.watchdogs) {
 				if (!existing.watchdogs.includes(watchdog))
@@ -64,6 +72,7 @@ export function mergeCarryover(
 			continue;
 		}
 		byKey.set(findingKey(carried), carried);
+		byText.set(textKey(carried), carried);
 		merged.push(carried);
 	}
 	merged.sort((a, b) => {

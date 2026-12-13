@@ -95,6 +95,8 @@ export type FindingsReviewed = {
 export type FindingState = {
 	id: string;
 	fingerprint: string;
+	/** Id estável da regra (`Rule.id`) quando o achado nasceu de uma regra. */
+	ruleId?: string;
 	watchdogIds: string[];
 	rule: string;
 	severity: Severity;
@@ -395,6 +397,7 @@ export function buildStateFromFindings(
 		const created: FindingState = {
 			id: prev?.id ?? newFindingId(),
 			fingerprint,
+			ruleId: finding.ruleId ?? prev?.ruleId,
 			watchdogIds: [...finding.watchdogs],
 			rule: finding.rule,
 			severity: sticky && prev ? prev.severity : finding.severity,

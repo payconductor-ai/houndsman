@@ -408,13 +408,14 @@ Boas práticas:
 6. **Prefira editar via `/houndsman train`** — aplica a rubrica completa e roda as
    verificações (`doctor`, `test`).
 
-> `houndsman doctor` emite um aviso (não bloqueante) para regra sem prefixo de polaridade.
+> `houndsman doctor` emite aviso (não bloqueante) para regra sem `id` e para regra sem prefixo
+> de polaridade. `id` inválido ou duplicado no mesmo watchdog é **erro** de configuração.
 
 Exemplo:
 
 ```ts
-{ severity: "blocking",  text: "Evitar: handler de webhook processa o payload antes de validar a assinatura do provider." }
-{ severity: "attention", text: "Promover: rotas validam a entrada com o schema do domínio." }
+{ id: "avoid-webhook-sem-assinatura", severity: "blocking",  text: "Evitar: handler de webhook processa o payload antes de validar a assinatura do provider." }
+{ id: "must-rotas-validam-entrada",   severity: "attention", text: "Promover: rotas validam a entrada com o schema do domínio." }
 ```
 
 ---

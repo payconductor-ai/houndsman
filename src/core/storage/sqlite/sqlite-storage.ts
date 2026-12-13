@@ -256,14 +256,15 @@ export class SQLiteStorageProvider implements StorageProvider {
 		const now = state.updatedAt || systemClock();
 		const upsert = this.db.query(
 			`INSERT INTO findings
-				(id, review_id, short_id, fingerprint, watchdog_ids, rule, severity,
+				(id, review_id, short_id, fingerprint, rule_id, watchdog_ids, rule, severity,
 				 file, line, message, action, evidence, scenario, impact, confidence, basis,
 				 anchor, found_at_sha, count, present, decision, comment, exec_state, github,
 				 created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET
 				short_id = excluded.short_id,
 				fingerprint = excluded.fingerprint,
+				rule_id = excluded.rule_id,
 				watchdog_ids = excluded.watchdog_ids,
 				rule = excluded.rule,
 				severity = excluded.severity,
@@ -326,6 +327,7 @@ export class SQLiteStorageProvider implements StorageProvider {
 					reviewId,
 					finding.id,
 					finding.fingerprint,
+					finding.ruleId ?? null,
 					JSON.stringify(finding.watchdogIds),
 					finding.rule,
 					finding.severity,

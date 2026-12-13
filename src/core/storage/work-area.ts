@@ -22,6 +22,7 @@ import {
 import type { ContextPaths } from "../pr-context";
 import {
 	type ContextSummary,
+	type FindingCoercion,
 	parseContextSummary,
 	parseWatchdogReport,
 	type WatchdogReport,
@@ -37,7 +38,23 @@ export type FindingsIngest = {
 	reports: WatchdogReport[];
 	pending: string[];
 	warnings: string[];
+	/** Correções tolerantes aplicadas na leitura (registradas no manifesto). */
+	coerced: FindingCoercion[];
 };
+
+/**
+ * Lê um JSON escrito por agente/ferramenta externa.
+ *
+ * BOM (Windows) e texto fora de NFC quebram o `JSON.parse` e o ciclo inteiro se
+ * perde; normalizar na leitura torna a ingestão tolerante.
+ */
+function readJsonFile(path: string): unknown {
+	return JSON.parse(
+		readFileSync(path, "utf8")
+			.replace(/^\uFEFF/, "")
+			.normalize("NFC"),
+	);
+}
 
 /**
  * Raiz do staging da review.
@@ -173,7 +190,10 @@ export class ReviewWorkArea {
 		const raw = this.readBusinessSummaryRaw();
 		if (raw === null) return null;
 		try {
-			return parseBusinessSummary(JSON.parse(raw), "reviewer");
+			return parseBusinessSummary(
+				readJsonFile(this.businessPaths.summary),
+				"reviewer",
+			);
 		} catch {
 			return null;
 		}
@@ -206,6 +226,7 @@ export class ReviewWorkArea {
 		const reports: WatchdogReport[] = [];
 		const pending: string[] = [];
 		const warnings: string[] = [];
+		const coerced: FindingCoercion[] = [];
 		for (const id of activeIds) {
 			const path = this.findingFile(id);
 			if (!existsSync(path)) {
@@ -213,9 +234,12 @@ export class ReviewWorkArea {
 				continue;
 			}
 			try {
-				const raw = JSON.parse(readFileSync(path, "utf8"));
-				const report = parseWatchdogReport(raw, path, (message) =>
-					warnings.push(message),
+				const raw = readJsonFile(path);
+				const report = parseWatchdogReport(
+					raw,
+					path,
+					(message) => warnings.push(message),
+					(coercion) => coerced.push(coercion),
 				);
 				if (report) reports.push(report);
 				else pending.push(id);
@@ -226,7 +250,7 @@ export class ReviewWorkArea {
 				pending.push(id);
 			}
 		}
-		return { reports, pending, warnings };
+		return { reports, pending, warnings, coerced };
 	}
 
 	/** Resumo do contexto gravado pelo subagente (null se ausente/inválido). */
@@ -234,7 +258,7 @@ export class ReviewWorkArea {
 		const path = this.contextPaths.summary;
 		if (!existsSync(path)) return null;
 		try {
-			return parseContextSummary(JSON.parse(readFileSync(path, "utf8")));
+			return parseContextSummary(readJsonFile(path));
 		} catch {
 			return null;
 		}

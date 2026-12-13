@@ -57,7 +57,11 @@ export function briefPrompt(input: BriefPromptInput): string {
 		`Objetivo: ${input.description}`,
 		"",
 		"## Regras",
-		...input.rules.map((rule) => `- [${rule.severity}] ${rule.text}`),
+		...input.rules.map((rule) =>
+			rule.id
+				? `- [${rule.severity}] [${rule.id}] ${rule.text}`
+				: `- [${rule.severity}] ${rule.text}`,
+		),
 		"",
 		`## Arquivos (${input.files.length})`,
 		...input.files.slice(0, 40).map((file) => {
