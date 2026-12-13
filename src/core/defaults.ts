@@ -105,6 +105,16 @@ export function allowedSkipped(expected: number): number {
 	return Math.max(MIN_SKIPPED_ALLOWANCE, Math.ceil(expected * MAX_SKIPPED_RATIO));
 }
 
+/**
+ * Cobertura frágil: `skipped` **acima da razão** de 20% do escopo (com piso).
+ *
+ * Comparar com o teto inteiro escondia o caso real: 6 de 27 (22%) não avisava,
+ * porque `ceil(0,2 × 27) = 6` e a checagem era `>` contra 6.
+ */
+export function skippedIsFragile(skipped: number, expected: number): boolean {
+	return skipped > Math.max(MIN_SKIPPED_ALLOWANCE, expected * MAX_SKIPPED_RATIO);
+}
+
 /** Arquivos do recorte de fluxo do `general` (tier "revisar", com patch). */
 export const GENERAL_FLOW_MAX_FILES = 15;
 

@@ -12,6 +12,11 @@ import {
 	adjudicateReports,
 	adjudicationCoercions,
 	adjudicationMessage,
+	evidenceCorroborated,
+	evidenceWarningMessage,
+	propagationMessage,
+	speculativeActions,
+	speculativeMessage,
 } from "../core/adjudication";
 import type { ChangedScope } from "../core/changed-scope";
 import type { Finding, WatchdogReport } from "../core/report-builder";
@@ -257,14 +262,22 @@ describe("adjudicateReports — evidência e linha", () => {
 		]);
 	});
 
-	test("evidência ausente é descartada (espaços normalizados)", () => {
-		const result = adjudicateReports(
-			[report([finding({ line: 11, evidence: "const valor = await buscar()" })])],
-			options(),
-		);
+	test("evidência não localizada marca o achado em vez de descartá-lo", () => {
+		const kept = finding({ line: 11, evidence: "const valor = await buscar()" });
+		const result = adjudicateReports([report([kept])], options());
 
-		expect(result.rejected[0]?.reason).toBe("evidencia-ausente");
-		expect(result.rejected[0]?.detail).toBe("evidência não encontrada em src/a.ts");
+		expect(result.rejected).toEqual([]);
+		expect(result.unverified).toEqual([
+			{
+				watchdogId: "api",
+				file: "src/a.ts",
+				rule: "Evitar: retorno cru",
+				line: 11,
+				reason: "evidencia-nao-confirmada",
+				detail: "trecho citado não localizado em src/a.ts",
+			},
+		]);
+		expect(result.reports[0]?.findings[0]?.evidenceUnverified).toBe(true);
 	});
 
 	test("evidência presente mantém o achado, mesmo com espaços diferentes", () => {
@@ -273,6 +286,17 @@ describe("adjudicateReports — evidência e linha", () => {
 		const result = adjudicateReports([report([kept])], options());
 
 		expect(result.rejected).toEqual([]);
+		expect(result.unverified).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([kept]);
+	});
+
+	test("evidência citada de forma aproximada ainda corrobora", () => {
+		// Modelo cita duas linhas e só uma existe no arquivo (a outra foi reescrita).
+		const kept = finding({ line: 11, evidence: "linha 11\nconst extra = 1" });
+
+		const result = adjudicateReports([report([kept])], options());
+
+		expect(result.unverified).toEqual([]);
 		expect(result.reports[0]?.findings).toEqual([kept]);
 	});
 
@@ -293,6 +317,7 @@ describe("adjudicateReports — evidência e linha", () => {
 		);
 
 		expect(result.rejected).toEqual([]);
+		expect(result.unverified).toEqual([]);
 		expect(result.reports[0]?.findings).toEqual([kept]);
 	});
 
@@ -309,15 +334,16 @@ describe("adjudicateReports — evidência e linha", () => {
 		);
 
 		expect(result.rejected).toEqual([]);
+		expect(result.unverified).toEqual([]);
 	});
 
-	test("evidência é checada antes do escopo", () => {
+	test("evidência não confirmada não isenta o achado do escopo", () => {
 		const result = adjudicateReports(
 			[report([finding({ line: 2, evidence: "const valor = await buscar()" })])],
 			options(),
 		);
 
-		expect(result.rejected[0]?.reason).toBe("evidencia-ausente");
+		expect(result.rejected[0]?.reason).toBe("fora-do-escopo");
 	});
 });
 
@@ -383,6 +409,86 @@ describe("adjudicateReports — invariantes", () => {
 	});
 });
 
+describe("evidenceCorroborated", () => {
+	const content = "if (charges.every(isScheduled)) {\n\treturn Scheduled;\n}";
+
+	test("trecho literal corrobora", () => {
+		expect(evidenceCorroborated(content, "charges.every(isScheduled)")).toBe(true);
+	});
+
+	test("linha citada isolada corrobora", () => {
+		expect(evidenceCorroborated(content, "return Scheduled;")).toBe(true);
+	});
+
+	test("identificador inventado não corrobora", () => {
+		expect(evidenceCorroborated(content, "charges.some(isCanceled)")).toBe(false);
+	});
+});
+
+describe("adjudicateReports — propagação", () => {
+	const SCOPE_WITHOUT_CONSUMER: ChangedScope = {
+		"src/a.ts": { ranges: [{ start: 10, end: 12 }], symbols: [], source: "hunks" },
+	};
+	const consumerContent = Array.from(
+		{ length: 12 },
+		(_, index) => `linha ${index + 1}`,
+	).join("\n");
+	const readConsumer = (file: string) =>
+		file === "src/consumer.ts" ? consumerContent : CONTENT;
+
+	test("arquivo fora do diff com evidência corroborada é mantido (consumidor)", () => {
+		const kept = finding({
+			file: "src/consumer.ts",
+			line: 11,
+			basis: "rule",
+			evidence: "linha 11",
+		});
+		const result = adjudicateReports([report([kept])], {
+			scope: SCOPE_WITHOUT_CONSUMER,
+			readFile: readConsumer,
+		});
+
+		expect(result.rejected).toEqual([]);
+		expect(result.propagations).toEqual([
+			{ watchdogId: "api", file: "src/consumer.ts", line: 11, rule: kept.rule },
+		]);
+		expect(propagationMessage(result.propagations)).toContain("fora do diff");
+	});
+
+	test("arquivo fora do diff sem evidência continua descartado", () => {
+		const result = adjudicateReports(
+			[report([finding({ file: "src/consumer.ts", line: 11, basis: "rule" })])],
+			{ scope: SCOPE_WITHOUT_CONSUMER, readFile: readConsumer },
+		);
+
+		expect(result.rejected.map((item) => item.reason)).toEqual(["fora-do-escopo"]);
+		expect(result.propagations).toEqual([]);
+	});
+});
+
+describe("speculativeActions", () => {
+	test("detecta ação que publica a dúvida e ignora correção objetiva", () => {
+		const speculative = finding({
+			action: "Reverificar se a ordem das regras cobre [Scheduled, Canceled].",
+		});
+		const objective = finding({
+			action: "Cancelar também as charges `Generating` no ramo de cancelamento.",
+		});
+
+		const result = speculativeActions([report([speculative, objective])]);
+
+		expect(result).toEqual([
+			{
+				watchdogId: "api",
+				file: "src/a.ts",
+				rule: speculative.rule,
+			},
+		]);
+		expect(speculativeMessage(result)).toContain("1 achado(s)");
+		expect(speculativeMessage([])).toBeUndefined();
+	});
+});
+
 describe("adjudicationMessage", () => {
 	test("resume os descartes por motivo", () => {
 		const result = adjudicateReports(
@@ -396,8 +502,12 @@ describe("adjudicationMessage", () => {
 			options(),
 		);
 
+		// Evidência não confirmada não descarta: só o escopo gera descarte aqui.
 		expect(adjudicationMessage(result)).toBe(
-			"Adjudicação: 3 achado(s) descartado(s) — 2 fora do escopo, 1 sem evidência literal.",
+			"Adjudicação: 2 achado(s) descartado(s) — 2 fora do escopo.",
+		);
+		expect(evidenceWarningMessage(result)).toBe(
+			"Evidência: 1 achado(s) mantido(s) com o trecho citado não localizado no arquivo — confira antes de corrigir (detalhe em manifest.json).",
 		);
 	});
 
@@ -405,6 +515,7 @@ describe("adjudicationMessage", () => {
 		const result = adjudicateReports([report([finding({ line: 11 })])], options());
 
 		expect(adjudicationMessage(result)).toBeUndefined();
+		expect(evidenceWarningMessage(result)).toBeUndefined();
 	});
 });
 

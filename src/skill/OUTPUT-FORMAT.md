@@ -133,6 +133,11 @@ A severidade é **derivada**, não escolhida pelo watchdog:
 - Achado de **comportamento pré-existente** só vale se o diff alterar a regra; o resto é
   contexto, não regressão da PR.
 - Achado **sem linha** só quando for inerente à alteração (vira comentário de arquivo).
+- **Ação é correção, não dúvida.** `action` diz o que fazer (“derivar o status pelo
+  `OrderStatusUpdater`”, “cancelar também as charges `Generating`”). “verificar”,
+  “confirmar” e “reverificar” são **resultado de checklist**: se você não fechou o caso,
+  não é achado — registre-o em `checks`/`rules` (ou em `openQuestion` do modelo de
+  intenção) em vez de publicar a pergunta na triagem.
 - Não inventar achados — se não houver violação, o array fica vazio.
 
 > **Ingestão tolerante:** BOM/encoding não invalidam o arquivo; um finding sem `action` herda

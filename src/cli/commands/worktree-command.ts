@@ -5,6 +5,7 @@
  * `remove <branch|path> [--force]` · `prune` · `path <branch>`.
  */
 
+import { existsSync } from "node:fs";
 import { resolveReviewWorkspace } from "../../core/engine/review-workspace";
 import { WorktreeManager } from "../../core/services/worktree-manager";
 import { resolveWorktreesRoot } from "../../core/storage/paths";
@@ -105,7 +106,17 @@ export class WorktreeCommand implements Command {
 					context.err("Informe a branch.");
 					return 1;
 				}
-				context.out(manager.pathFor(branch));
+				const path = manager.pathFor(branch);
+				// `pathFor` é derivado (branch → slug), não prova que o worktree
+				// existe: imprimir um diretório inexistente manda o usuário para o
+				// lugar errado. Fora de um worktree, a raiz operacional é o clone.
+				if (!existsSync(path)) {
+					context.out(
+						`${path} (não existe — nenhum worktree para esta branch)`,
+					);
+					return 1;
+				}
+				context.out(path);
 				return 0;
 			}
 			default:

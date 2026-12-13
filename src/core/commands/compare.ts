@@ -47,7 +47,12 @@ type HuntShape = {
 	model?: string;
 	durationMs?: number;
 	businessScore?: number;
-	totals?: { totalTokens?: number; costUsd?: number };
+	totals?: {
+		totalTokens?: number;
+		inputTokens?: number;
+		outputTokens?: number;
+		costUsd?: number;
+	};
 	watchdogs?: {
 		checks?: {
 			expected?: number;
@@ -196,7 +201,11 @@ function snapshotOf(
 		durationMs,
 		prepareMs: prepare?.durationMs,
 		huntMs: hunt?.durationMs,
-		tokens: hunt?.totals?.totalTokens ?? aiUsage?.total?.totalTokens,
+		tokens:
+			(hunt?.totals?.totalTokens ?? 0) > 0
+				? hunt?.totals?.totalTokens
+				: (hunt?.totals?.inputTokens ?? 0) + (hunt?.totals?.outputTokens ?? 0) ||
+					aiUsage?.total?.totalTokens,
 		costUsd: hunt?.totals?.costUsd,
 	};
 }

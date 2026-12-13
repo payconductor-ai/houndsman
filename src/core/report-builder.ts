@@ -57,6 +57,11 @@ export type Finding = {
 	/** O achado foi reportado por duas passadas independentes (fluxo + adversarial). */
 	corroborated?: boolean;
 	/**
+	 * O trecho citado em `evidence` não foi localizado no arquivo (conferência do
+	 * finalize). O achado continua válido — o revisor confere antes de corrigir.
+	 */
+	evidenceUnverified?: boolean;
+	/**
 	 * Commit em que o achado foi observado (interno). Preenchido nos carry-over
 	 * do review incremental — preserva a referência para a verificação (verify).
 	 */

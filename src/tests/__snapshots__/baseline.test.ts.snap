@@ -663,7 +663,7 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
   },
   {
     "file": ".houndsman/core/skill/OUTPUT-FORMAT.md",
-    "sha256": "f938cf158f4e535e",
+    "sha256": "7dca59fbe4f729fc",
   },
   {
     "file": ".houndsman/core/skill/README.md",
@@ -1007,6 +1007,7 @@ exports[`baseline — artefatos de prepare/finalize gera classification, brief, 
 
 > \`Fora do recorte\` = arquivos que o brief não pediu para revisar (orçamento/fluxo).
 > \`Faltam\` = arquivos do brief sem \`reviewedFiles\` e sem \`skipped\`.
+> \`(+N fora do brief)\` = declarado como revisado, mas fora do escopo — não conta como cobertura.
 > \`⚠️\` em \`Skipped\` = acima de 20% do escopo declarado fora do recorte: a revisão
 > segue, mas o domínio foi coberto em profundidade desigual.
 

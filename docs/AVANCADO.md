@@ -71,11 +71,17 @@ flowchart TD
 6. **Consolidação.** `houndsman --finalize` valida os JSONs, deduplica por `(arquivo, regra)` e
    por trecho ancorado (a linha é cache, não identidade), agrupa por severidade **e por arquivo**
    e persiste a triagem no storage — cada finding ganha um `id` e um **fingerprint de conteúdo**
-   (a linha é cache, não identidade), base da triagem (Passo 4).
+   (a linha é cache, não identidade), base da triagem (Passo 4). O funil é auditável:
+   `manifest.ingestion` fecha `bruto = persistido + dropped`, cada descarte com motivo
+   (`fora-do-escopo`, `dedupe`, `premissa-sem-prova`…), e o resumo repete o funil quando algo
+   caiu. Evidência não localizada no arquivo **não** descarta: o achado sai com
+   `evidenceUnverified` e aviso — citação de modelo não é literal, e exigir literalidade matava
+   achado correto.
 7. **Resumo final.** O CLI grava **um único** artefato humano, `review-resume.md`: modelo de
    intenção, pontos técnicos, tabela de cobertura por domínio (achados · revisados/esperados ·
-   faltam), candidatos não confirmados e conclusão. Achados individuais ficam na triagem
-   (`findings`) e na UI — não são duplicados em markdown.
+   skipped · fora do recorte · faltam), funil dos achados, candidatos não confirmados e
+   conclusão. Achados individuais ficam na triagem (`findings`) e na UI — não são duplicados em
+   markdown.
 8. **Triagem (opcional).** `houndsman server` abre a UI local para marcar cada finding como
    `pending`/`execute`/`ignore` e acompanhar a execução; o agente usa
    `houndsman findings list/set/done/sync` para o auto-fix (as linhas mudam — o motor reancora
@@ -164,7 +170,10 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
   findings unidos (dedupe por arquivo+linha+regra, maior severidade vence). O
   `businessSummary` que o `general` devolve só substitui o modelo vigente quando tem
   pontuação maior — sem isso ele já trocou um modelo da IA (5 fluxos) por um resumo de 4
-  invariantes. `--no-checklist`/`hunt.checklist: false` desliga.
+  invariantes. O pré-passe de intenção roda **mesmo** quando o prepare já trouxe um modelo da
+  IA: o modelo do prepare sai de um payload resumido e veio mais pobre que o da rodada anterior
+  (8 fluxos/4 decisões × 10/8), então a passada extra existe para competir por riqueza — e
+  inferior não repete (retry é para falha). `--no-checklist`/`hunt.checklist: false` desliga.
 - **Segunda opinião do `general`.** Uma passada adversarial (credencial/estado compartilhado,
   capacidade anunciada, identificador persistido, idempotência/transição, contrato entre
   lados) também retomada na mesma sessão. O custo marginal de cada passada extra aparece em

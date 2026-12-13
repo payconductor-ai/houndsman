@@ -251,6 +251,22 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   gravado/recebido” sem evidência do **caminho de escrita** (`insert`/`update`; o default do
   schema não prova) e “array/lista vazia deriva X” sem o trecho da ordem das regras. Achado de
   comportamento pré-existente só vale se o diff alterar a regra.- **Env é fonte única e prefixado.** Chaves de integração usam `HOUNDSMAN_`
+- **Evidência não confirmada não descarta.** O trecho citado é conferido de forma **tolerante**
+  (literal → linha citada → maioria dos identificadores) e, quando não aparece no arquivo, o
+  achado continua com `evidenceUnverified` + aviso no `resume`/manifesto. Exigir literalidade
+  reprovava achado correto: numa run real, 6 dos 11 descartes por `evidencia-ausente` eram
+  defeitos verdadeiros. Os descartes que sobram são fatos duros (linha inexistente, veredito
+  positivo, premissa sem prova, fora do escopo).
+- **`ruleId` só existe se estiver no catálogo.** `anchorReports` remove `ruleId` desconhecido
+  (o modelo inventa ids em snake_case tipo `logica-…`) e achado emergente nunca carrega
+  `ruleId`. Cada remoção vai para `ingestion.coerced` e para a mensagem do finalize.
+- **Cobertura é por conjunto, não por contagem.** `reviewedFiles` conta só o que está no
+  escopo do brief (`skim` incluso); arquivo lido por conta própria é `phantom` e aparece como
+  `(+N fora do brief)` no resumo, nunca como cobertura. `skipped` acima de 20% do escopo é
+  aviso (`skippedIsFragile`, por **razão**, com piso de 3).
+- **O funil é auditável.** `manifest.ingestion` fecha `bruto = persistido + dropped`, cada
+  descarte com motivo, e o `review-resume.md` repete o funil quando algo caiu. Perda
+  invisível de 31% dos achados era o pior defeito do harness.- **Env é fonte única e prefixado.** Chaves de integração usam `HOUNDSMAN_`
   (`HOUNDSMAN_DEEP_SEEK_API_KEY`, `HOUNDSMAN_OPENAI_API_KEY`,
   `HOUNDSMAN_ANTHROPIC_API_KEY`, `HOUNDSMAN_TYPE_SAFE_API_KEY`, `HOUNDSMAN_HOME`).
   Só variáveis nativas do SO/CI (`LOCALAPPDATA`, `XDG_DATA_HOME`, `NO_COLOR`, `TERM`, `CI`)

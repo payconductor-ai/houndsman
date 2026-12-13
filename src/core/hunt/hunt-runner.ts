@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { type BusinessSummary, parseBusinessSummary } from "../business-summary";
-import { allowedSkipped } from "../defaults";
+import { skippedIsFragile } from "../defaults";
 import type { GeneralPlan } from "../engine/general-chunks";
 import { declaredFilePath, occurrenceKey } from "../finding-identity";
 import {
@@ -153,6 +153,8 @@ export type HuntWatchdogResult = {
 		undeclared: number;
 		/** Arquivos que o brief mandou para "Fora do recorte". */
 		outOfScope?: number;
+		/** Declarados como revisados fora do escopo do brief (não contam). */
+		phantom?: number;
 		/** `skipped` acima do teto: cobertura em profundidade desigual. */
 		skippedOverCap?: boolean;
 	};
@@ -264,15 +266,14 @@ export class HuntRunner {
 	}
 
 	/**
-	 * Pré-passe de intenção (IA embutida). Pula quando o prepare já gerou o
-	 * modelo com IA; falha mantém o determinístico (fail-open).
+	 * Pré-passe de intenção (IA embutida). Roda mesmo quando o prepare já trouxe
+	 * um modelo da IA: o modelo do prepare sai de um payload resumido e já veio
+	 * **mais pobre** que o da rodada anterior (8 fluxos/4 decisões × 10/8). Aqui
+	 * a decisão é por riqueza (`chooseBusinessSummary`), então a passada extra só
+	 * pode melhorar. Falha mantém o modelo existente (fail-open).
 	 */
 	private async runIntent(): Promise<BusinessSummary["source"] | undefined> {
 		const existing = this.options.work.readBusinessSummary();
-		if (existing?.source === "ai") {
-			this.emit({ type: "intent", status: "skipped", source: "ai" });
-			return "ai";
-		}
 
 		let brief: string;
 		try {
@@ -332,8 +333,10 @@ export class HuntRunner {
 				summary,
 			);
 			if (!decision.accepted || !decision.summary) {
-				lastError = "modelo de intenção inferior ao já disponível.";
-				continue;
+				// Modelo inferior: repetir não melhora e custa sessão. Mantém o vigente.
+				const kept = decision.summary?.source ?? existing?.source;
+				this.emit({ type: "intent", status: "skipped", source: kept });
+				return kept;
 			}
 			this.options.work.writeBusinessSummary(decision.summary);
 			this.emit({ type: "intent", status: "done", source: "reviewer" });
@@ -690,7 +693,10 @@ export class HuntRunner {
 			watchdogId,
 			status: "done",
 			findings: report.findings.length,
-			reviewedFiles: report.reviewedFiles.length,
+			// Declarado = o que está no escopo do brief. Arquivo lido por conta
+			// própria (config, vizinho) não é cobertura do diff.
+			reviewedFiles:
+				coverage.total > 0 ? coverage.reviewed : report.reviewedFiles.length,
 			attempts,
 			durationMs: accumulated.durationMs,
 			sessionId: accumulated.sessionId,
@@ -709,6 +715,9 @@ export class HuntRunner {
 							skipped: coverage.skipped,
 							undeclared: coverage.undeclared,
 							outOfScope: coverage.outOfScope,
+							...(coverage.phantomFiles.length > 0
+								? { phantom: coverage.phantomFiles.length }
+								: {}),
 							...(coverage.skippedOverCap ? { skippedOverCap: true } : {}),
 						}
 					: undefined,
@@ -952,7 +961,7 @@ function mergeChunkResults(
 			coverage.total > 0
 				? {
 						...coverage,
-						...(coverage.skipped > allowedSkipped(coverage.total)
+						...(skippedIsFragile(coverage.skipped, coverage.total)
 							? { skippedOverCap: true }
 							: {}),
 					}
@@ -1031,6 +1040,8 @@ function coverageOf(
 	undeclared: number;
 	undeclaredFiles: string[];
 	outOfScope: number;
+	/** Declarados como revisados mas fora do escopo do brief (não contam). */
+	phantomFiles: string[];
 	skippedOverCap: boolean;
 } {
 	const domain = new Set([...briefDomainFiles(brief), ...briefSkimFiles(brief)]);
@@ -1044,12 +1055,16 @@ function coverageOf(
 			undeclared: 0,
 			undeclaredFiles: [],
 			outOfScope,
+			phantomFiles: [],
 			skippedOverCap: false,
 		};
 	}
-	const reviewed = new Set(
-		report.reviewedFiles.map(normalizePath).filter((file) => domain.has(file)),
-	);
+	const declared = [...new Set(report.reviewedFiles.map(normalizePath))];
+	const reviewed = new Set(declared.filter((file) => domain.has(file)));
+	// O watchdog lê config, docs e vizinhos por conta própria e às vezes os
+	// lista como revisados; contar isso inflava a cobertura (42 para 36 arquivos)
+	// e escondia lacuna real do escopo.
+	const phantomFiles = declared.filter((file) => !domain.has(file));
 	// Entradas com motivo (`arquivo (budget)`) — a lista vai para a passada de
 	// reconsideração quando o `skipped` passa do teto. Arquivo revisado na
 	// passada seguinte deixa de contar como pulado (o relatório é unido).
@@ -1073,9 +1088,10 @@ function coverageOf(
 		undeclared: undeclaredFiles.length,
 		undeclaredFiles,
 		outOfScope,
+		phantomFiles,
 		// Aviso (não gate): `skipped` alto deixa a cobertura desigual, mas não
 		// impede fechar a revisão.
-		skippedOverCap: skipped.size > allowedSkipped(domain.size),
+		skippedOverCap: skippedIsFragile(skipped.size, domain.size),
 	};
 }
 
@@ -1192,6 +1208,11 @@ function totalsOf(watchdogs: readonly HuntWatchdogResult[]): HuntTotals {
 		totals.totalTokens += watchdog.usage?.totalTokens ?? 0;
 	}
 	totals.costUsd = Number(totals.costUsd.toFixed(6));
+	// O maki reporta entrada/saída e deixa `totalTokens` vazio: sem a soma o
+	// `compare` mostrava `Tokens 0 | 0` com 374k de entrada na mesma run.
+	if (totals.totalTokens === 0) {
+		totals.totalTokens = totals.inputTokens + totals.outputTokens;
+	}
 	totals.findingsPer10Reviewed =
 		totals.reviewedFiles > 0
 			? Number(((totals.findings / totals.reviewedFiles) * 10).toFixed(2))

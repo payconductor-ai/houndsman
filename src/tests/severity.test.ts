@@ -186,6 +186,48 @@ describe("anchorReports", () => {
 		expect(anchoring.diverged).toHaveLength(0);
 	});
 
+	test("ruleId inexistente na config é removido do achado", () => {
+		const anchoring = anchorReports(
+			[
+				report([
+					finding({
+						ruleId: "logica-inventada-pelo-modelo",
+						rule: "Lógica: com [Scheduled, Canceled] o order vira Scheduled",
+						severity: "attention",
+					}),
+				]),
+			],
+			declaredRules(),
+		);
+		const anchored = anchoring.reports[0]?.findings[0];
+		expect(anchored?.ruleId).toBeUndefined();
+		expect(anchoring.unknownRuleIds).toEqual([
+			{
+				watchdogId: "alpha",
+				file: "src/alpha/a.ts",
+				ruleId: "logica-inventada-pelo-modelo",
+				basis: "logic",
+			},
+		]);
+	});
+
+	test("emergente nunca mantém ruleId, mesmo que exista na config", () => {
+		const anchoring = anchorReports(
+			[
+				report([
+					finding({
+						ruleId: "nunca-usar-any",
+						rule: "Lógica: derivação diverge do contrato",
+						basis: "logic",
+						severity: "attention",
+					}),
+				]),
+			],
+			declaredRules(),
+		);
+		expect(anchoring.reports[0]?.findings[0]?.ruleId).toBeUndefined();
+	});
+
 	test("emergente com flow-break, prova e corroboração vira blocking", () => {
 		const anchoring = anchorReports(
 			[

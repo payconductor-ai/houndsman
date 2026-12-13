@@ -48,6 +48,16 @@ export type ResumeDomain = {
 	outOfScopeFiles?: number;
 	/** Arquivos do brief sem `reviewedFiles` nem `skipped` (lacuna real). */
 	undeclaredFiles?: number;
+	/** Arquivos declarados como revisados fora do escopo do brief (ignorados). */
+	phantomFiles?: number;
+};
+
+/** Funil de persistência: brutos → persistidos + descartes por motivo. */
+export type ResumeFunnel = {
+	raw: number;
+	persisted: number;
+	/** Descarte por motivo (`fora-do-escopo`, `dedupe`, `evidencia-nao-confirmada`…). */
+	dropped: { reason: string; count: number }[];
 };
 
 export type ReviewResumeInput = {
@@ -63,6 +73,8 @@ export type ReviewResumeInput = {
 	technical?: TechnicalSummary | null;
 	/** Cobertura por domínio (arquivos revisados × esperados). */
 	domains?: readonly ResumeDomain[];
+	/** Funil de persistência dos achados (bruto → persistido + descartes). */
+	funnel?: ResumeFunnel;
 	/** Candidatos da pré-análise que nenhum watchdog confirmou. */
 	candidates?: readonly JevCandidate[];
 	/** Aviso opcional no topo (ex.: revisão incremental). */
@@ -201,19 +213,46 @@ function coverageSection(domains: readonly ResumeDomain[]): string[] {
 		const missing =
 			domain.undeclaredFiles ??
 			Math.max(0, domain.expectedFiles - domain.reviewedFiles - skipped);
+		const phantom = domain.phantomFiles ?? 0;
+		const reviewedCell = `${domain.reviewedFiles}/${domain.expectedFiles}${
+			phantom > 0 ? ` (+${phantom} fora do brief)` : ""
+		}`;
 		lines.push(
-			`| ${domain.name} | ${domain.findings} | ${domain.reviewedFiles}/${domain.expectedFiles} | ${skippedCell} | ${outOfScope > 0 ? outOfScope : "—"} | ${missing > 0 ? missing : "—"} |`,
+			`| ${domain.name} | ${domain.findings} | ${reviewedCell} | ${skippedCell} | ${outOfScope > 0 ? outOfScope : "—"} | ${missing > 0 ? missing : "—"} |`,
 		);
 	}
 	lines.push(
 		"",
 		"> `Fora do recorte` = arquivos que o brief não pediu para revisar (orçamento/fluxo).",
 		"> `Faltam` = arquivos do brief sem `reviewedFiles` e sem `skipped`.",
+		"> `(+N fora do brief)` = declarado como revisado, mas fora do escopo — não conta como cobertura.",
 		"> `⚠️` em `Skipped` = acima de 20% do escopo declarado fora do recorte: a revisão",
 		"> segue, mas o domínio foi coberto em profundidade desigual.",
 		"",
 	);
 	return lines;
+}
+
+/** Funil de persistência: quanto foi emitido, quanto ficou e por quê. */
+function funnelSection(funnel: ResumeFunnel | undefined): string[] {
+	if (!funnel || funnel.raw <= 0) return [];
+	const dropped = funnel.dropped.reduce((sum, item) => sum + item.count, 0);
+	// Nada descartado: não há o que auditar (o resumo já lista todos os achados).
+	if (dropped === 0) return [];
+	const reasons = funnel.dropped
+		.filter((item) => item.count > 0)
+		.sort((a, b) => b.count - a.count)
+		.map((item) => `${item.count} ${item.reason}`)
+		.join(", ");
+	return [
+		"## Funil dos achados",
+		"",
+		`**Emitidos:** ${funnel.raw} · **persistidos:** ${funnel.persisted} · **descartados:** ${dropped} (${reasons}).`,
+		"",
+		"> Todo descarte tem motivo no `manifest.json` (`ingestion.dropped`). Achado com",
+		"> `evidência não confirmada` continua na lista — confira o trecho antes de corrigir.",
+		"",
+	];
 }
 
 /** Candidatos da pré-análise que nenhum watchdog confirmou (não bloqueiam). */
@@ -269,13 +308,14 @@ export function renderReviewResume(input: ReviewResumeInput): string {
 	].join("\n");
 
 	const coverage = coverageSection(input.domains ?? []).join("\n");
+	const funnel = funnelSection(input.funnel).join("\n");
 	const candidates = candidatesSection(input.candidates ?? [], input.findings).join(
 		"\n",
 	);
 	const conclusion = conclusionSection(input.findings).join("\n");
 
 	// Tabelas e conclusão primeiro: o que sobra é o orçamento do texto narrativo.
-	const reserved = [header, coverage, candidates, conclusion]
+	const reserved = [header, coverage, funnel, candidates, conclusion]
 		.filter((part) => part.length > 0)
 		.join("\n\n").length;
 	const budget = Math.max(MIN_NARRATIVE_CHARS, RESUME_MAX_CHARS - reserved);
@@ -286,7 +326,7 @@ export function renderReviewResume(input: ReviewResumeInput): string {
 		budget - businessMax,
 	);
 
-	const body = [header, business, technical, coverage, candidates, conclusion]
+	const body = [header, business, technical, coverage, funnel, candidates, conclusion]
 		.map((part) => part.trim())
 		.filter((part) => part.length > 0)
 		.join("\n\n");

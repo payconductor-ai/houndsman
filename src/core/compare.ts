@@ -407,13 +407,21 @@ export function renderComparison(comparison: ReviewComparison): string {
 	);
 	const totalA = a.findings.length;
 	const totalB = b.findings.length;
+	const shaA = a.headSha?.slice(0, 7);
+	const shaB = b.headSha?.slice(0, 7);
+	// A e B podem ter revisado commits diferentes: sem o aviso, o delta parece
+	// efeito da variante quando parte dele é da base.
+	const shaText =
+		shaA && shaB && shaA !== shaB
+			? `**Commits:** A \`${shaA}\` · B \`${shaB}\` — ⚠️ commits diferentes: parte do delta pode vir da base, não da revisão.`
+			: (shaA ?? shaB)
+				? `**Commits:** \`${shaA ?? shaB}\``
+				: undefined;
 	const lines = [
 		`# Comparação A/B — \`${comparison.branch}\``,
 		"",
 		`**A:** ${labelOf(a)} · **B:** ${labelOf(b)}`,
-		...(comparison.headSha
-			? [`**Commit:** \`${comparison.headSha.slice(0, 7)}\``]
-			: []),
+		...(shaText ? [shaText] : []),
 		"",
 		"> Compara o que apareceu/sumiu entre as execuções. Não é veredito: confirme",
 		"> cada achado novo no código antes de considerá-lo ganho ou perda.",
@@ -430,7 +438,7 @@ export function renderComparison(comparison: ReviewComparison): string {
 		),
 		...severityDelta,
 		metricRow(
-			"Cobertura (arquivos)",
+			"Escopo do diff (arquivos)",
 			String(a.coverage.files),
 			String(b.coverage.files),
 		),
@@ -464,6 +472,11 @@ export function renderComparison(comparison: ReviewComparison): string {
 						"Arquivos revisados (declarado)",
 						formatCount(a.harness?.reviewedFiles),
 						formatCount(b.harness?.reviewedFiles),
+					),
+					metricRow(
+						"Arquivos declarados em `skipped`",
+						formatCount(a.harness?.skippedFiles),
+						formatCount(b.harness?.skippedFiles),
 					),
 					metricRow(
 						"Arquivos sem declaração",

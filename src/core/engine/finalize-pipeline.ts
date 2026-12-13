@@ -9,11 +9,16 @@ import {
 	adjudicateReports,
 	adjudicationCoercions,
 	adjudicationMessage,
+	evidenceCoercions,
+	evidenceWarningMessage,
+	propagationMessage,
+	speculativeActions,
+	speculativeMessage,
 } from "../adjudication";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { summarizeBusiness } from "../business-summary";
 import type { HoundsmanConfig } from "../config";
-import { allowedSkipped } from "../defaults";
+import { allowedSkipped, skippedIsFragile } from "../defaults";
 import { declaredFilePath, occurrenceKey } from "../finding-identity";
 import { buildStateFromFindings } from "../findings-state";
 import { syncResolvedThreads } from "../github-review";
@@ -24,6 +29,7 @@ import {
 	type ManifestAi,
 	type ManifestAst,
 	type ManifestBusiness,
+	type ManifestDropped,
 	type ManifestIngest,
 	ManifestWriter,
 } from "../renderers/manifest-writer";
@@ -189,8 +195,9 @@ export function summarizeDomains(
 				expectedFiles: coverage.expected,
 				skippedFiles,
 				// Sinal (não bloqueio): `skipped` acima do teto aparece com ⚠️.
-				skippedOverCap: skippedFiles > allowedSkipped(coverage.expected),
+				skippedOverCap: skippedIsFragile(skippedFiles, coverage.expected),
 				outOfScopeFiles: selection?.overflow ?? 0,
+				phantomFiles: phantomFiles(report.reviewedFiles, expected).length,
 				undeclaredFiles: unaccountedFiles(
 					report.reviewedFiles,
 					report.skipped,
@@ -199,6 +206,25 @@ export function summarizeDomains(
 			};
 		})
 		.sort((a, b) => b.findings - a.findings || a.name.localeCompare(b.name));
+}
+
+/** Arquivos declarados como revisados mas fora do escopo do brief. */
+export function phantomFiles(
+	reviewedFiles: readonly string[],
+	expectedFiles: readonly string[],
+): string[] {
+	const expected = new Set(expectedFiles);
+	return [...new Set(reviewedFiles)].filter((file) => !expected.has(file));
+}
+
+/** Achados por motivo de descarte (fecha `bruto = persistido + descartes`). */
+function countDropped(
+	dropped: readonly ManifestDropped[],
+): { reason: string; count: number }[] {
+	const counts = new Map<string, number>();
+	for (const item of dropped)
+		counts.set(item.reason, (counts.get(item.reason) ?? 0) + 1);
+	return [...counts.entries()].map(([reason, count]) => ({ reason, count }));
 }
 
 export type FinalizeResult = {
@@ -290,6 +316,12 @@ export class FinalizePipeline {
 		});
 		const adjudication = adjudicationMessage(adjudicated);
 		if (adjudication) messages.push(adjudication);
+		const evidenceNote = evidenceWarningMessage(adjudicated);
+		if (evidenceNote) messages.push(evidenceNote);
+		const propagation = propagationMessage(adjudicated.propagations);
+		if (propagation) messages.push(propagation);
+		const speculative = speculativeMessage(speculativeActions(adjudicated.reports));
+		if (speculative) messages.push(speculative);
 		// Atribuição de regra: achado emergente que descreve uma regra declarada
 		// herda `ruleId` (e, com ele, a severidade do catálogo). Sem isso o mesmo
 		// defeito sai attention numa run e blocking na seguinte.
@@ -302,6 +334,7 @@ export class FinalizePipeline {
 		const coerced = [
 			...ingested.coerced,
 			...adjudicationCoercions(adjudicated.rejected),
+			...evidenceCoercions(adjudicated.unverified),
 			...attribution.attributed.map((item) => ({
 				file: item.file,
 				field: "ruleId",
@@ -318,6 +351,13 @@ export class FinalizePipeline {
 		// na seguinte. Divergências são corrigidas aqui e reportadas abaixo.
 		const anchored = anchorReports(attribution.reports, this.declaredRules());
 		messages.push(...severityAnchoringMessages(anchored));
+		for (const unknown of anchored.unknownRuleIds) {
+			coerced.push({
+				file: unknown.file,
+				field: "ruleId",
+				reason: `regra inexistente na config (${unknown.ruleId}, basis ${unknown.basis}) removida`,
+			});
+		}
 		const reports = anchored.reports;
 		const jev = this.artifacts.candidates(config);
 		const extras = this.artifacts.manifestExtras();
@@ -475,6 +515,33 @@ export class FinalizePipeline {
 		const persistedFindings = Object.values(state.findings).filter(
 			(finding) => finding.present,
 		).length;
+		// Funil auditável: todo bruto sai como persistido ou como descarte com
+		// motivo. É o que fecha `bruto = persistido + dropped`.
+		const dropped: ManifestDropped[] = [
+			...ingested.coerced
+				.filter((item) => item.field === "finding" || item.field === "skipped")
+				.map((item) => ({
+					watchdogId: "?",
+					file: item.file,
+					rule: "",
+					reason: item.reason,
+				})),
+			...adjudicated.rejected.map((item) => ({
+				watchdogId: item.watchdogId,
+				file: item.file,
+				rule: item.rule,
+				line: item.line,
+				reason: item.reason,
+				detail: item.detail,
+			})),
+			...(deduped.stats.merged ?? []).map((item) => ({
+				watchdogId: item.watchdogId,
+				file: item.file,
+				rule: item.rule,
+				reason: "dedupe",
+				mergedInto: item.mergedInto,
+			})),
+		];
 		this.writeManifest(
 			classification,
 			activeIds,
@@ -487,34 +554,7 @@ export class FinalizePipeline {
 				coerced,
 				raw: rawFindings,
 				persisted: persistedFindings,
-				dropped: [
-					...ingested.coerced
-						.filter(
-							(item) =>
-								item.field === "finding" || item.field === "skipped",
-						)
-						.map((item) => ({
-							watchdogId: "?",
-							file: item.file,
-							rule: "",
-							reason: item.reason,
-						})),
-					...adjudicated.rejected.map((item) => ({
-						watchdogId: item.watchdogId,
-						file: item.file,
-						rule: item.rule,
-						line: item.line,
-						reason: item.reason,
-						detail: item.detail,
-					})),
-					...(deduped.stats.merged ?? []).map((item) => ({
-						watchdogId: item.watchdogId,
-						file: item.file,
-						rule: item.rule,
-						reason: "dedupe",
-						mergedInto: item.mergedInto,
-					})),
-				],
+				dropped,
 				dedupe: deduped.stats,
 				coverage: coverageDomains.map((domain) => ({
 					watchdogId: domain.id,
@@ -542,6 +582,11 @@ export class FinalizePipeline {
 				findings: reported,
 				technical,
 				domains,
+				funnel: {
+					raw: rawFindings,
+					persisted: persistedFindings,
+					dropped: countDropped(dropped),
+				},
 				candidates: jev.available ? jev.candidates : undefined,
 			}),
 		});

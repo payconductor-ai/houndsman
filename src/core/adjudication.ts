@@ -2,9 +2,11 @@
  * Adjudicação determinística dos findings (roda no `--finalize`).
  *
  * Antes do dedupe, cada achado é confrontado com fatos baratos: o escopo do
- * diff (linha alterada?) e o conteúdo atual do arquivo (a linha existe? a
- * evidência está lá?). O que não se sustenta é descartado com motivo auditável,
- * em vez de virar ruído na triagem.
+ * diff (linha alterada?), a linha existe no arquivo?, o texto é veredito? A
+ * evidência citada é **conferida**, mas não descarta: citação de modelo quase
+ * nunca é literal e o descarte levava achados reais junto (numa run real, 6 de
+ * 11 descartes por `evidencia-ausente` eram defeitos verdadeiros). Evidência não
+ * confirmada vira marca (`evidenceUnverified`) e aviso.
  *
  * Fail-open: sem escopo, sem leitor de arquivo ou com arquivo ilegível nada é
  * descartado. Deletados ficam isentos do gate de escopo — a deleção não tem
@@ -12,18 +14,20 @@
  */
 
 import { type ChangedScope, isLineInScope } from "./changed-scope";
-import { normalizeLine } from "./finding-anchor";
+import { normalizedLines, normalizeLine } from "./finding-anchor";
 import type { Finding, FindingCoercion, WatchdogReport } from "./report-builder";
 
 /** Por que um achado foi descartado. */
 export type AdjudicationReason =
 	| "fora-do-escopo"
 	| "linha-inexistente"
-	| "evidencia-ausente"
 	| "veredito-positivo"
 	| "ausencia-sem-prova"
 	| "filtro-sem-prova"
 	| "premissa-sem-prova";
+
+/** Motivo de rebaixamento (o achado continua, só perde a presunção de prova). */
+export type AdjudicationWarningReason = "evidencia-nao-confirmada";
 
 /** Achado descartado, com o motivo e o detalhe auditável. */
 export type AdjudicationRejection = {
@@ -35,6 +39,24 @@ export type AdjudicationRejection = {
 	detail?: string;
 };
 
+/** Achado mantido com evidência não confirmada no arquivo. */
+export type AdjudicationWarning = {
+	watchdogId: string;
+	file: string;
+	rule: string;
+	line?: number;
+	reason: AdjudicationWarningReason;
+	detail?: string;
+};
+
+/** Achado mantido em arquivo fora do diff — consumidor que deveria mudar junto. */
+export type AdjudicationPropagation = {
+	watchdogId: string;
+	file: string;
+	rule: string;
+	line?: number;
+};
+
 export type AdjudicationOptions = {
 	/** Escopo do diff por arquivo (`prepare`). */
 	scope: ChangedScope;
@@ -44,7 +66,7 @@ export type AdjudicationOptions = {
 	readFile: (file: string) => string | null;
 	/** Gate de escopo (default `true`). */
 	checkScope?: boolean;
-	/** Gate de evidência/linha (default `true`). */
+	/** Conferência da evidência/linha (default `true`). */
 	checkEvidence?: boolean;
 };
 
@@ -52,10 +74,17 @@ export type Adjudication = {
 	/** Relatórios sem os achados descartados (relatórios vazios permanecem). */
 	reports: WatchdogReport[];
 	rejected: AdjudicationRejection[];
+	/** Achados mantidos, mas com evidência não localizada no arquivo. */
+	unverified: AdjudicationWarning[];
+	/** Achados mantidos em arquivo **fora** do diff (propagação a consumidores). */
+	propagations: AdjudicationPropagation[];
 };
 
-/** Tamanho mínimo da evidência normalizada para valer como prova literal. */
+/** Tamanho mínimo da evidência normalizada para valer como conferível. */
 const MIN_EVIDENCE = 6;
+
+/** Fração dos identificadores citados que precisa existir no arquivo. */
+const EVIDENCE_TOKEN_RATIO = 0.7;
 
 /** Veredito positivo no texto: não é achado, é resultado de checklist. */
 const POSITIVE_VERDICT =
@@ -84,9 +113,16 @@ const EMPTY_AGGREGATE_CLAIM =
 const FILTER_CLAIM =
 	/\b(?:nunca\s+(?:casa|exclui|retorna|considera)|filtro\s+.*\bnunca\b|where\s+.*\bnunca\b)/;
 
-/** Texto normalizado (sem acento/caixa) de regra + mensagem. */
+/**
+ * Texto do **achado** (mensagem + ação), sem o campo `rule`.
+ *
+ * O `rule` frequentemente ecoa o texto da regra — inclusive a cláusula
+ * “não é violação” e o “Verifique se…” do `reviewFocus`. Misturar isso com a
+ * mensagem fazia um achado real (“efeitos do dono não rodam”) ser lido como
+ * veredito positivo e descartado.
+ */
 function claimText(finding: Finding): string {
-	return `${finding.rule} ${finding.message}`
+	return `${finding.message} ${finding.action}`
 		.normalize("NFD")
 		.replace(/[\u0300-\u036f]/g, "")
 		.toLowerCase();
@@ -172,46 +208,101 @@ function safeRead(
 	}
 }
 
-/** Motivo do descarte por evidência/linha, ou `undefined` se o achado se sustenta. */
-function evidenceRejection(
+/**
+ * Motivo do descarte por linha inexistente, ou `undefined`.
+ *
+ * Só o fato duro vale: a linha apontada não existe no arquivo.
+ */
+function lineRejection(
 	finding: Finding,
 	readFile: (file: string) => string | null,
 ): { reason: AdjudicationReason; detail?: string } | undefined {
-	const evidence = finding.evidence?.trim();
-	if (!evidence) return undefined;
 	const content = safeRead(readFile, finding.file);
-	// Arquivo ausente/ilegível: não há como refutar — fail-open.
 	if (content === null) return undefined;
-
 	const total = lineCount(content);
-	if (finding.line !== undefined && finding.line > total) {
-		return {
-			reason: "linha-inexistente",
-			detail: `linha ${finding.line} além do fim do arquivo (${total} linha(s))`,
-		};
-	}
-
-	const needle = normalizeLine(evidence);
-	if (needle.length < MIN_EVIDENCE) return undefined;
-	if (!normalizeLine(content).includes(needle)) {
-		return {
-			reason: "evidencia-ausente",
-			detail: `evidência não encontrada em ${finding.file}`,
-		};
-	}
-	return undefined;
+	if (finding.line === undefined || finding.line <= total) return undefined;
+	return {
+		reason: "linha-inexistente",
+		detail: `linha ${finding.line} além do fim do arquivo (${total} linha(s))`,
+	};
 }
 
-/** Motivo do descarte por escopo, ou `undefined` se o achado está no diff. */
+/**
+ * `true` quando a evidência citada aparece no arquivo.
+ *
+ * Comparação tolerante, nesta ordem: trecho literal (espaços normalizados) →
+ * qualquer linha citada que exista no arquivo → maioria dos tokens
+ * significativos presente no conteúdo. O modelo reescreve trechos, muda
+ * indentação e cita símbolos de outro arquivo; exigir literalidade reprovava
+ * achado correto.
+ */
+export function evidenceCorroborated(content: string, evidence: string): boolean {
+	const needle = normalizeLine(evidence);
+	if (needle.length < MIN_EVIDENCE) return true;
+	const haystack = normalizeLine(content);
+	if (haystack.includes(needle)) return true;
+
+	// Citações multi-linha: uma linha literal já corrobora o trecho.
+	for (const line of normalizedLines(evidence)) {
+		if (line.length >= MIN_EVIDENCE && haystack.includes(line)) return true;
+	}
+
+	const tokens = significantTokens(evidence);
+	if (tokens.length === 0) return true;
+	const found = tokens.filter((token) => haystack.includes(token)).length;
+	return found / tokens.length >= EVIDENCE_TOKEN_RATIO;
+}
+
+/** Identificadores/números com 3+ caracteres (descarta pontuação e palavras curtas). */
+function significantTokens(text: string): string[] {
+	const found = text.match(/[A-Za-z_$][\w$]{2,}|\d{3,}/g) ?? [];
+	return [...new Set(found)];
+}
+
+/**
+ * Evidência não localizada no arquivo — **não** descarta: devolve o aviso.
+ *
+ * O achado continua na triagem marcado (`evidenceUnverified`); o revisor humano
+ * confere o trecho antes de corrigir.
+ */
+function evidenceWarning(
+	finding: Finding,
+	readFile: (file: string) => string | null,
+): { reason: AdjudicationWarningReason; detail?: string } | undefined {
+	const evidence = finding.evidence?.trim();
+	if (!evidence || normalizeLine(evidence).length < MIN_EVIDENCE) return undefined;
+	const content = safeRead(readFile, finding.file);
+	if (content === null) return undefined;
+	if (evidenceCorroborated(content, evidence)) return undefined;
+	return {
+		reason: "evidencia-nao-confirmada",
+		detail: `trecho citado não localizado em ${finding.file}`,
+	};
+}
+
+/**
+ * Motivo do descarte por escopo, ou `undefined` se o achado se sustenta.
+ *
+ * Arquivo não tocado pela revisão é **propagação** quando o achado é de
+ * lógica/domínio e a evidência citada existe no arquivo: o defeito está no
+ * consumidor que deveria ter mudado junto (`flow-aggregator` contando
+ * `Scheduled` como tentativa, por exemplo). Nesse caso o achado fica — o gate de
+ * arquivo inteiro continua valendo para código pré-existente dentro do diff.
+ */
 function scopeRejection(
 	finding: Finding,
 	scope: ChangedScope,
 	deleted: ReadonlySet<string>,
+	evidenceCorroborates: boolean,
 ): { reason: AdjudicationReason; detail?: string } | undefined {
 	if (deleted.has(finding.file)) return undefined;
 	const entry = scope[finding.file];
-	// Arquivo não tocado pela revisão: nem achado de arquivo se sustenta.
-	if (!entry) return { reason: "fora-do-escopo", detail: "arquivo fora do diff" };
+	if (!entry) {
+		// Propagação: arquivo fora do diff **com** evidência corroborada — o
+		// consumidor que deveria mudar junto. Sem prova, é leitura de vizinho.
+		if (evidenceCorroborates) return undefined;
+		return { reason: "fora-do-escopo", detail: "arquivo fora do diff" };
+	}
 	// Achado de arquivo (sem linha) não depende das faixas alteradas.
 	if (finding.line === undefined) return undefined;
 	// Entrada com faixas vazias (renomeado/binário) não sustenta achado com linha.
@@ -222,8 +313,9 @@ function scopeRejection(
 }
 
 /**
- * Descarta os achados que não se sustentam: primeiro a existência da linha e a
- * evidência literal, depois o escopo do diff. Não muta relatórios nem findings.
+ * Descarta os achados que não se sustentam: linha inexistente, veredito
+ * positivo, afirmação sem prova e escopo do diff. Evidência não confirmada não
+ * descarta — marca. Não muta relatórios nem findings.
  */
 export function adjudicateReports(
 	reports: readonly WatchdogReport[],
@@ -233,38 +325,76 @@ export function adjudicateReports(
 	const checkEvidence = options.checkEvidence ?? true;
 	const deleted = new Set(options.deleted ?? []);
 	const rejected: AdjudicationRejection[] = [];
+	const unverified: AdjudicationWarning[] = [];
+	const propagations: AdjudicationPropagation[] = [];
 
 	const kept = reports.map((report) => {
-		const findings = report.findings.filter((finding) => {
+		const findings: Finding[] = [];
+		let changed = false;
+		for (const finding of report.findings) {
 			const verdict = positiveVerdictRejection(finding);
 			const claim = claimRejection(finding);
-			const evidence = checkEvidence
-				? evidenceRejection(finding, options.readFile)
+			const line = checkEvidence
+				? lineRejection(finding, options.readFile)
 				: undefined;
+			// Conferência da evidência antes do escopo: arquivo fora do diff só
+			// sobrevive como propagação quando a evidência citada existe.
+			const warning = checkEvidence
+				? evidenceWarning(finding, options.readFile)
+				: undefined;
+			// Sem evidência citada não há prova do consumidor: exigir a citação
+			// impede que leitura de vizinho vire "propagação".
+			const corroborated = (finding.evidence?.trim() ?? "") !== "" && !warning;
 			const rejection =
 				verdict ??
 				claim ??
-				evidence ??
+				line ??
 				(checkScope
-					? scopeRejection(finding, options.scope, deleted)
+					? scopeRejection(finding, options.scope, deleted, corroborated)
 					: undefined);
-			if (!rejection) return true;
-			rejected.push({
+			if (rejection) {
+				rejected.push({
+					watchdogId: report.watchdogId,
+					file: finding.file,
+					rule: finding.rule,
+					line: finding.line,
+					reason: rejection.reason,
+					detail: rejection.detail,
+				});
+				changed = true;
+				continue;
+			}
+			if (
+				checkScope &&
+				!deleted.has(finding.file) &&
+				!options.scope[finding.file]
+			) {
+				propagations.push({
+					watchdogId: report.watchdogId,
+					file: finding.file,
+					rule: finding.rule,
+					line: finding.line,
+				});
+			}
+			if (!warning) {
+				findings.push(finding);
+				continue;
+			}
+			unverified.push({
 				watchdogId: report.watchdogId,
 				file: finding.file,
 				rule: finding.rule,
 				line: finding.line,
-				reason: rejection.reason,
-				detail: rejection.detail,
+				reason: warning.reason,
+				detail: warning.detail,
 			});
-			return false;
-		});
-		return findings.length === report.findings.length
-			? report
-			: { ...report, findings };
+			findings.push({ ...finding, evidenceUnverified: true });
+			changed = true;
+		}
+		return changed ? { ...report, findings } : report;
 	});
 
-	return { reports: kept, rejected };
+	return { reports: kept, rejected, unverified, propagations };
 }
 
 /** Rótulo por motivo (o total já carrega a contagem). */
@@ -274,8 +404,6 @@ function reasonLabel(reason: AdjudicationReason, count: number): string {
 			return `${count} fora do escopo`;
 		case "linha-inexistente":
 			return `${count} com linha inexistente`;
-		case "evidencia-ausente":
-			return `${count} sem evidência literal`;
 		case "veredito-positivo":
 			return `${count} com veredito positivo`;
 		case "ausencia-sem-prova":
@@ -302,6 +430,23 @@ export function adjudicationMessage(adjudication: Adjudication): string | undefi
 	return `Adjudicação: ${total} achado(s) descartado(s) — ${parts.join(", ")}.`;
 }
 
+/** Aviso dos achados mantidos com evidência não confirmada. */
+export function evidenceWarningMessage(adjudication: Adjudication): string | undefined {
+	const total = adjudication.unverified.length;
+	if (total === 0) return undefined;
+	return `Evidência: ${total} achado(s) mantido(s) com o trecho citado não localizado no arquivo — confira antes de corrigir (detalhe em manifest.json).`;
+}
+
+/** Aviso dos achados mantidos em arquivo fora do diff (propagação). */
+export function propagationMessage(
+	propagations: readonly AdjudicationPropagation[],
+): string | undefined {
+	if (propagations.length === 0) return undefined;
+	const files = [...new Set(propagations.map((item) => item.file))];
+	const sample = files.slice(0, 3).join(", ");
+	return `Propagação: ${propagations.length} achado(s) em ${files.length} arquivo(s) fora do diff (${sample}${files.length > 3 ? ", …" : ""}) — confirme se o consumidor precisa mudar junto.`;
+}
+
 /** Converte as rejeições em correções registradas no manifesto. */
 export function adjudicationCoercions(
 	rejected: readonly AdjudicationRejection[],
@@ -313,4 +458,51 @@ export function adjudicationCoercions(
 			? `${rejection.reason}: ${rejection.detail}`
 			: rejection.reason,
 	}));
+}
+
+/** Converte os avisos de evidência em correções registradas no manifesto. */
+export function evidenceCoercions(
+	unverified: readonly AdjudicationWarning[],
+): FindingCoercion[] {
+	return unverified.map((warning) => ({
+		file: warning.file,
+		field: "evidence",
+		reason: warning.detail ? `${warning.reason}: ${warning.detail}` : warning.reason,
+	}));
+}
+
+/** Ação que publica a dúvida ("reverificar/confirmar") em vez da correção. */
+const SPECULATIVE_ACTION = /\b(?:re-?verificar|confirmar)\b/i;
+
+/**
+ * Achados cuja `action` pede confirmação em vez de correção.
+ *
+ * O sintoma aparece quando o watchdog não fechou o caso: em vez de virar
+ * `openQuestion`, a dúvida entra como achado e o revisor humano gasta tempo
+ * nela. Aqui é só aviso — a ação pode ser legítima (“confirme o valor
+ * persistido antes de migrar”).
+ */
+export function speculativeActions(
+	reports: readonly WatchdogReport[],
+): { watchdogId: string; file: string; rule: string }[] {
+	const found: { watchdogId: string; file: string; rule: string }[] = [];
+	for (const report of reports) {
+		for (const finding of report.findings) {
+			if (!SPECULATIVE_ACTION.test(finding.action)) continue;
+			found.push({
+				watchdogId: report.watchdogId,
+				file: finding.file,
+				rule: finding.rule,
+			});
+		}
+	}
+	return found;
+}
+
+/** Aviso dos achados com ação especulativa (`undefined` quando não há). */
+export function speculativeMessage(
+	actions: readonly { file: string }[],
+): string | undefined {
+	if (actions.length === 0) return undefined;
+	return `Ação especulativa: ${actions.length} achado(s) pedem confirmação ("verificar/confirmar") em vez de correção — se o caso não foi fechado, ele pertence a \`checks\`/\`openQuestion\`, não à triagem.`;
 }

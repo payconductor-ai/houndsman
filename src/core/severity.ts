@@ -153,6 +153,8 @@ export type SeverityAnchoring = {
 	/** Findings de regra sem casamento nem `impactClass` (severidade emitida mantida). */
 	unmatched: number;
 	diverged: SeverityDivergence[];
+	/** `ruleId` emitido que não existe no catálogo (removido do achado). */
+	unknownRuleIds: { watchdogId: string; file: string; ruleId: string; basis: string }[];
 };
 
 type Resolution = {
@@ -237,16 +239,40 @@ export function anchorReports(
 		classified: 0,
 		unmatched: 0,
 		diverged: [],
+		unknownRuleIds: [],
 	};
 
 	for (const report of reports) {
 		const findings = report.findings.map((finding) => {
-			const resolution = resolveSeverity(finding, rules);
+			// `ruleId` é identidade estável **se existir no catálogo**: o modelo
+			// inventa ids em snake_case (`logica-...`) que parecem regra e ficam
+			// com severidade/atribuição erradas na triagem. Emergente não tem regra.
+			const basis = finding.basis ?? inferBasis(finding.rule);
+			const known = finding.ruleId
+				? rules.some(
+						(rule) =>
+							rule.id?.trim().toLowerCase() ===
+							finding.ruleId?.trim().toLowerCase(),
+					)
+				: false;
+			let base: Finding = finding;
+			if (finding.ruleId && (basis !== "rule" || !known)) {
+				anchoring.unknownRuleIds.push({
+					watchdogId: report.watchdogId,
+					file: finding.file,
+					ruleId: finding.ruleId,
+					basis,
+				});
+				const { ruleId: _dropped, ...rest } = finding;
+				base = rest;
+			}
+
+			const resolution = resolveSeverity(base, rules);
 			if (!resolution) {
-				if ((finding.basis ?? inferBasis(finding.rule)) === "rule") {
+				if ((base.basis ?? inferBasis(base.rule)) === "rule") {
 					anchoring.unmatched++;
 				}
-				return finding;
+				return base;
 			}
 
 			if (resolution.source === "rule") anchoring.anchored++;
@@ -259,25 +285,23 @@ export function anchorReports(
 			const rule =
 				resolution.matchedBy === "id" && resolution.rule
 					? resolution.rule.text
-					: finding.rule;
+					: base.rule;
 			const anchored =
-				(ruleId && ruleId !== finding.ruleId) || rule !== finding.rule
-					? { ...finding, rule, ruleId: ruleId ?? finding.ruleId }
-					: finding;
+				(ruleId && ruleId !== base.ruleId) || rule !== base.rule
+					? { ...base, rule, ruleId: ruleId ?? base.ruleId }
+					: base;
 
-			const proven = provenSeverity(finding, resolution);
+			const proven = provenSeverity(base, resolution);
 			const changedConfidence =
-				proven.confidence !== undefined &&
-				proven.confidence !== finding.confidence;
-			if (proven.severity === finding.severity && !changedConfidence)
-				return anchored;
+				proven.confidence !== undefined && proven.confidence !== base.confidence;
+			if (proven.severity === base.severity && !changedConfidence) return anchored;
 
-			if (proven.severity !== finding.severity) {
+			if (proven.severity !== base.severity) {
 				anchoring.diverged.push({
 					watchdogId: report.watchdogId,
-					file: finding.file,
-					rule: finding.rule,
-					emitted: finding.severity,
+					file: base.file,
+					rule: base.rule,
+					emitted: base.severity,
 					resolved: proven.severity,
 					source: resolution.source,
 				});
@@ -327,6 +351,11 @@ export function severityAnchoringMessages(
 	if (anchoring.unmatched > 0) {
 		messages.push(
 			`Severidade: ${anchoring.unmatched} finding(s) de regra sem casamento com as regras declaradas e sem \`impactClass\` (valor emitido mantido).`,
+		);
+	}
+	if (anchoring.unknownRuleIds.length > 0) {
+		messages.push(
+			`Regra: ${anchoring.unknownRuleIds.length} \`ruleId\` inexistente na config foi removido do achado (derivação, não regra).`,
 		);
 	}
 	return messages;
