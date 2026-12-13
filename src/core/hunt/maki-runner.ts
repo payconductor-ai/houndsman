@@ -7,6 +7,10 @@
  * vence qualquer yolo). Nenhuma config global do maki é alterada.
  */
 
+import { balancedObjects, extractJsonObject, tryParseJson } from "../json-recovery";
+
+export { extractJsonObject };
+
 /** Ferramentas negadas ao watchdog (deny vence `--yolo`). */
 export const MAKI_DISALLOWED_TOOLS =
 	"bash,webfetch,websearch,write,edit,multiedit,edit_lines,insert_lines,task";
@@ -253,26 +257,6 @@ export function parseMakiOutput(stdout: string): MakiJsonOutput | null {
  * mensagem. Por isso a busca é do fim para o começo: o relatório válido é o
  * último objeto, não o primeiro `{` do texto.
  */
-export function extractJsonObject(text: string): unknown | null {
-	const trimmed = text.trim();
-	if (trimmed.length === 0) return null;
-
-	const direct = tryParseJson(trimmed);
-	if (direct.ok) return direct.value;
-
-	const fences = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
-	for (let index = fences.length - 1; index >= 0; index--) {
-		const parsed = tryParseJson(fences[index][1].trim());
-		if (parsed.ok) return parsed.value;
-	}
-
-	const objects = balancedObjects(trimmed);
-	for (let index = objects.length - 1; index >= 0; index--) {
-		const parsed = tryParseJson(objects[index]);
-		if (parsed.ok) return parsed.value;
-	}
-	return null;
-}
 
 /**
  * Objetos `{…}` de nível superior no texto (ignora chaves dentro de strings).
@@ -280,39 +264,6 @@ export function extractJsonObject(text: string): unknown | null {
  * Sem isso, o fallback "primeiro `{` até último `}`" atravessava várias
  * mensagens concatenadas e produzia um JSON inválido.
  */
-function balancedObjects(text: string): string[] {
-	const objects: string[] = [];
-	let depth = 0;
-	let start = -1;
-	let inString = false;
-	let escaped = false;
-	for (let index = 0; index < text.length; index++) {
-		const char = text[index];
-		if (inString) {
-			if (escaped) escaped = false;
-			else if (char === "\\") escaped = true;
-			else if (char === '"') inString = false;
-			continue;
-		}
-		if (char === '"') {
-			inString = true;
-			continue;
-		}
-		if (char === "{") {
-			if (depth === 0) start = index;
-			depth++;
-			continue;
-		}
-		if (char === "}" && depth > 0) {
-			depth--;
-			if (depth === 0 && start >= 0) {
-				objects.push(text.slice(start, index + 1));
-				start = -1;
-			}
-		}
-	}
-	return objects;
-}
 
 /** Normaliza as métricas do JSON do maki. */
 export function metricsFrom(
@@ -342,12 +293,4 @@ function numberOr(value: unknown): number | undefined {
 
 function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function tryParseJson(text: string): { ok: true; value: unknown } | { ok: false } {
-	try {
-		return { ok: true, value: JSON.parse(text) };
-	} catch {
-		return { ok: false };
-	}
 }

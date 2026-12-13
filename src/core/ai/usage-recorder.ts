@@ -15,6 +15,8 @@ export type AiUsageEntry = {
 	model: string;
 	at: string;
 	usage: AiUsage;
+	/** Como a saída foi recuperada do texto bruto (ausente = validação direta). */
+	recovered?: string;
 };
 
 /** Chamada que falhou (timeout, truncamento, schema) — não consome tokens. */
@@ -32,6 +34,8 @@ export type AiFailureEntry = {
 /** Uso agregado + tentativas/falhas (vai para `prepare-report.json`). */
 export type AiUsageSummary = AiUsage & {
 	attempts: number;
+	/** Chamadas cuja saída veio do texto bruto (JSON truncado/prosa). */
+	recoveries: number;
 	failures: AiFailureEntry[];
 };
 
@@ -58,8 +62,14 @@ export class AiUsageRecorder {
 	}
 
 	/** Registra uma chamada concluída. */
-	record(feature: string, model: string, usage: AiUsage): void {
-		this.entries.push({ feature, model, at: systemClock(), usage: { ...usage } });
+	record(feature: string, model: string, usage: AiUsage, recovered?: string): void {
+		this.entries.push({
+			feature,
+			model,
+			at: systemClock(),
+			usage: { ...usage },
+			...(recovered ? { recovered } : {}),
+		});
 	}
 
 	/** Registra uma tentativa que falhou (fail-open: nunca derruba a revisão). */
@@ -102,9 +112,19 @@ export class AiUsageRecorder {
 		return this.failed;
 	}
 
+	/** Chamadas que só concluíram porque a saída foi recuperada do texto. */
+	get recoveries(): number {
+		return this.entries.filter((entry) => entry.recovered !== undefined).length;
+	}
+
 	/** Resumo para o `prepare-report.json`. */
 	get summary(): AiUsageSummary {
-		return { ...this.total, attempts: this.attempts, failures: [...this.failed] };
+		return {
+			...this.total,
+			attempts: this.attempts,
+			recoveries: this.recoveries,
+			failures: [...this.failed],
+		};
 	}
 
 	/** Snapshot serializável. */

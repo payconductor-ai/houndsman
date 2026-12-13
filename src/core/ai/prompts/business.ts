@@ -24,6 +24,8 @@ export function businessInstructions(): string {
 			"Decisão declarada não cobre bug de fluxo/contrato: se o código promete X e entrega Y, continua sendo gap.",
 			"NÃO produza achados, severidade, arquivo:linha ou recomendação de correção.",
 			"Seja específico e curto: nomes de fluxo/contrato citam símbolos e arquivos reais.",
+			"Seja econômico: `intent` em até 600 caracteres, no máximo 8 fluxos e 8 contratos, cada campo em uma frase de até 200 caracteres; excedente é cortado.",
+			"Responda só o objeto JSON, sem prosa antes ou depois e sem comentários.",
 		],
 	);
 }
@@ -38,6 +40,7 @@ export function businessPrompt(payload: unknown): string {
 		"```",
 		"",
 		"Produza o modelo de intenção em JSON.",
+		"Responda apenas o JSON — sem texto, comentários ou cercas de código.",
 	].join("\n");
 }
 

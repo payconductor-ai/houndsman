@@ -979,9 +979,18 @@ export class PreparePipeline {
 		if (ai && ((aiUsage?.calls ?? 0) > 0 || ai.recorder.attempts > 0)) {
 			const usage = ai.recorder.total;
 			const failures = ai.recorder.failures.length;
-			messages.push(
+			const recoveries = ai.recorder.recoveries;
+			const notes = [
 				failures > 0
-					? `IA: ${usage.calls}/${ai.recorder.attempts} chamada(s) ok, ${usage.totalTokens} token(s), ${failures} falha(s): ${summarizeFailures(ai.recorder.failures)}.`
+					? `${failures} falha(s): ${summarizeFailures(ai.recorder.failures)}`
+					: "",
+				recoveries > 0
+					? `${recoveries} resposta(s) recuperada(s) do texto (JSON truncado/prosa)`
+					: "",
+			].filter((note) => note !== "");
+			messages.push(
+				notes.length > 0
+					? `IA: ${usage.calls}/${ai.recorder.attempts} chamada(s) ok, ${usage.totalTokens} token(s), ${notes.join(", ")}.`
 					: `IA: ${usage.calls} chamada(s), ${usage.totalTokens} token(s).`,
 			);
 			ai.recorder.write(ctx.storage, ctx.review.id);

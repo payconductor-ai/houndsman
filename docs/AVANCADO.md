@@ -175,6 +175,13 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
   não for parseável, o retry retoma a sessão (`--resume`) com o schema e não repete a
   exploração. O system prompt do harness inverte a preferência nativa do maki por
   “minimizar tool calls”: profundidade vence brevidade.
+- **Saída estruturada recuperável.** O AI SDK descarta a resposta inteira quando o JSON vem
+  truncado (teto de tokens) ou cercado de prosa. O provider recupera: extrai o JSON do texto,
+  fecha strings/estruturas abertas e, se o corte caiu no meio de uma chave/literal, recua até
+  o último membro completo (`core/json-recovery.ts` + `core/ai/recover-object.ts`). Os schemas
+  também são tolerantes — texto acima do teto é **truncado** e excedente de lista é
+  **descartado** em vez de invalidar o plano. A chamada recuperada entra como sucesso no
+  `ai-usage.json` (`recovered`) e o CLI mostra “N resposta(s) recuperada(s)”.
 - **Despacho da skill.** Despache todos os briefs da onda no **mesmo bloco** de tool calls;
   serializar N subagentes custa N × o tempo de um.
 

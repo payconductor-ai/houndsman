@@ -39,6 +39,8 @@ export function briefInstructions(): string {
 			"Além das regras, procure riscos de consistência lógica: nome/contrato vs comportamento (ex.: `fazA` que faz `fazB`), fluxos incompletos, estados inválidos, off-by-one e bordas.",
 			"Procure também riscos do domínio de negócio: transições de estado, idempotência, arredondamento, timezone, autorização, paridade de capacidade e invariantes implícitas.",
 			"Sugira foco de leitura (até 5), perguntas (até 3), riscos (até 3), verificações de lógica (até 4) e de domínio (até 4).",
+			"Seja econômico: cada item de `focus`/`questions`/`risks` é uma frase de até 160 caracteres e cada `statement` de até 200; item maior é cortado.",
+			"Responda só o objeto JSON, sem prosa antes ou depois e sem comentários.",
 			"Sugira verificações, nunca afirme violação; não crie regra nova nem invente arquivo, linha ou achado.",
 			"Se uma suspeita não couber em nenhuma regra, coloque-a em `logic`/`domain` como verificação ancorada.",
 			"Não repita o texto literal das regras; o brief já as contém.",
@@ -109,6 +111,7 @@ export function briefPrompt(input: BriefPromptInput): string {
 		"violações.",
 		"",
 		"Produza o plano de revisão em JSON (focus, questions, risks, logic, domain).",
+		"Responda apenas o JSON — sem texto, comentários ou cercas de código.",
 	);
 	return lines.join("\n");
 }

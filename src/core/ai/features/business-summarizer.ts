@@ -31,8 +31,9 @@ export class AiBusinessSummarizer {
 			instructions: businessInstructions(),
 			prompt: businessPrompt(buildBusinessPromptPayload(input)),
 			outputSchema: BusinessSummarySchema,
-			// Schema permite 12 fluxos/12 contratos: 1.400 truncava com thinking ligado.
-			maxOutputTokens: 2_000,
+			// Schema permite 12 fluxos/12 contratos/12 invariantes: 2.000 truncava
+			// o JSON no fim (thinking ligado) e a intenção caía para a determinística.
+			maxOutputTokens: 3_200,
 		});
 		if (!result.ok) return null;
 		return parseBusinessSummary(

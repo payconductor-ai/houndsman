@@ -43,6 +43,7 @@ type DiagnosticSource = {
 	message?: unknown;
 	text?: unknown;
 	issues?: unknown;
+	finishReason?: unknown;
 	cause?: unknown;
 };
 
@@ -75,6 +76,9 @@ function formatIssues(raw: unknown): string {
 export function errorDetail(error: unknown, limit = DETAIL_LIMIT): string | undefined {
 	const root = flatten(errorMessage(error));
 	const parts: string[] = [];
+	// A resposta bruta pode ocupar o detalhe inteiro; ela vai por último para
+	// não esconder o motivo real (issues do schema, finishReason).
+	const responses: string[] = [];
 	const seen = new Set<unknown>();
 	let current: unknown = error;
 	for (let depth = 0; current !== undefined && current !== null && depth < 8; depth++) {
@@ -90,15 +94,18 @@ export function errorDetail(error: unknown, limit = DETAIL_LIMIT): string | unde
 			const message = flatten(source.message);
 			if (message !== "" && message !== root) parts.push(message);
 		}
-		if (typeof source.text === "string") {
-			const text = flatten(source.text);
-			if (text !== "") parts.push(`resposta: ${text}`);
-		}
 		const issues = formatIssues(source.issues);
 		if (issues !== "") parts.push(`issues: ${issues}`);
+		if (typeof source.finishReason === "string" && source.finishReason !== "") {
+			parts.push(`finishReason: ${flatten(source.finishReason)}`);
+		}
+		if (typeof source.text === "string") {
+			const text = flatten(source.text);
+			if (text !== "") responses.push(`resposta: ${text}`);
+		}
 		current = source.cause;
 	}
-	const unique = [...new Set(parts.filter((part) => part !== ""))];
+	const unique = [...new Set([...parts, ...responses].filter((part) => part !== ""))];
 	if (unique.length === 0) return undefined;
 	const detail = unique.join(" | ");
 	return detail.length > limit ? `${detail.slice(0, limit)}…` : detail;

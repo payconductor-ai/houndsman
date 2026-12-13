@@ -512,11 +512,12 @@ function checkItem(
 function aiPlanSection(args: WatchdogRenderArgs): string[] {
 	const plan = args.aiPlan;
 	if (!plan) return [];
-	const focus = plan.focus ?? [];
-	const questions = plan.questions ?? [];
-	const risks = plan.risks ?? [];
-	const logic = plan.logic ?? [];
-	const domain = plan.domain ?? [];
+	// Itens que o schema degradou em vazio (campo inválido) não viram bullet.
+	const focus = (plan.focus ?? []).filter((item) => item.trim() !== "");
+	const questions = (plan.questions ?? []).filter((item) => item.trim() !== "");
+	const risks = (plan.risks ?? []).filter((item) => item.trim() !== "");
+	const logic = (plan.logic ?? []).filter((item) => item.statement.trim() !== "");
+	const domain = (plan.domain ?? []).filter((item) => item.statement.trim() !== "");
 	if (
 		focus.length === 0 &&
 		questions.length === 0 &&

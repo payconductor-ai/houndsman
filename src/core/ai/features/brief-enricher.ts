@@ -28,7 +28,9 @@ export class AiBriefEnricher {
 				instructions: briefInstructions(),
 				prompt: briefPrompt(input),
 				outputSchema: BriefPlanSchema,
-				maxOutputTokens: 1_400,
+				// Schema aceita 5 focos + 3 perguntas + 3 riscos + 4+4 verificações;
+				// 1.400 truncava o JSON no fim e derrubava o plano inteiro.
+				maxOutputTokens: 2_400,
 			},
 			this.client.projectConfig.aiModelFor(input.watchdogId),
 		);

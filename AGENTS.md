@@ -231,6 +231,12 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   opinião. O arquivo é dados do consumidor; o motor só conhece o formato.
 - **IA do fluxo normal é opcional e falha-aberto.** Sem `HOUNDSMAN_DEEP_SEEK_API_KEY`
   (ou com `--no-ai`), briefs/contexto/classificação/verify seguem sem rede.
+- **Saída estruturada é recuperável, o schema é tolerante.** JSON truncado/prosa em volta não
+  pode custar a feature: `core/json-recovery.ts` extrai/fecha o objeto e
+  `core/ai/recover-object.ts` revalida no schema. Nos schemas de `core/ai/schemas.ts`, texto
+  acima do teto é **truncado** e excedente de lista é **descartado** — `.max()` que rejeita o
+  plano inteiro por um item é regressão (um prepare real perdeu 8 de 12 chamadas assim).
+  Recuperação vira sucesso com `recovered` no `ai-usage.json`.
 - **`fallback: true` é último recurso.** Um watchdog fallback só assume arquivos que
   nenhum outro casou; `classify` é ignorado e múltiplos fallbacks geram warning.
 - **Findings emergentes:** o `general` sempre pode emitir. Nos demais watchdogs continuam

@@ -202,8 +202,14 @@ export class AiClient {
 				signal: combineSignals(request.signal, this.project.aiTimeoutMs),
 			});
 			// Objeto truncado não é resultado parcial útil: sem o JSON completo a
-			// feature inteira caía silenciosamente no fallback. Registra e falha.
-			if (request.outputSchema && response.finishReason === "length") {
+			// feature inteira caía silenciosamente no fallback. Registra e falha —
+			// salvo quando o provider conseguiu fechar o JSON (aí o corte é do
+			// excedente de texto, não do contrato).
+			if (
+				request.outputSchema &&
+				response.finishReason === "length" &&
+				!response.recovered
+			) {
 				const error = `Resposta truncada (finishReason=length; maxOutputTokens=${request.maxOutputTokens ?? "sem teto"}).`;
 				this.recorder.recordFailure(feature, provider.modelId, {
 					durationMs: Date.now() - startedAt,
@@ -213,7 +219,12 @@ export class AiClient {
 				return { ok: false, error };
 			}
 			this.budget.record(response.usage);
-			this.recorder.record(feature, provider.modelId, response.usage);
+			this.recorder.record(
+				feature,
+				provider.modelId,
+				response.usage,
+				response.recovered,
+			);
 			return {
 				ok: true,
 				output: response.output,

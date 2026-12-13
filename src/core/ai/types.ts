@@ -52,6 +52,8 @@ export type ModelResponse<T> = {
 	finishReason: string;
 	/** Avisos do provider já normalizados em texto (ex.: modo de compatibilidade). */
 	warnings?: string[];
+	/** Como a saída foi recuperada do texto bruto (ausente = validação do SDK). */
+	recovered?: string;
 };
 
 /** Provider de modelo (adaptador do AI SDK ou fake nos testes). */

@@ -6,10 +6,11 @@
  */
 
 import type { LanguageModel } from "ai";
-import { generateText, Output } from "ai";
+import { generateText, NoObjectGeneratedError, Output } from "ai";
 import type { AiProviderKind } from "../config";
 import { AiProviderError } from "./errors";
 import { temperatureApplies } from "./provider-capabilities";
+import { recoverStructuredObject } from "./recover-object";
 import {
 	type AiUsage,
 	emptyUsage,
@@ -133,6 +134,27 @@ export class AiSdkModelProvider implements ModelProvider {
 		} catch (error) {
 			if (error instanceof Error && error.name === "AbortError") {
 				throw new AiProviderError("Chamada de IA cancelada ou expirada.", error);
+			}
+			// Saída truncada/cercada de prosa: o JSON existe no texto, só não passou
+			// na validação do SDK. Recuperar preserva a feature inteira.
+			if (request.outputSchema && NoObjectGeneratedError.isInstance(error)) {
+				const recovered = recoverStructuredObject(
+					error.text ?? "",
+					request.outputSchema,
+				);
+				if (recovered) {
+					return {
+						output: recovered.output,
+						usage: mapUsage(error.usage),
+						// O SDK não repassa o `finishReason` no erro; truncamento fechado
+						// é a evidência de que a resposta bateu no teto de tokens.
+						finishReason:
+							error.finishReason ??
+							(recovered.truncated ? "length" : "unknown"),
+						warnings: [recovered.note],
+						recovered: recovered.note,
+					};
+				}
 			}
 			throw new AiProviderError(
 				error instanceof Error ? error.message : String(error),
