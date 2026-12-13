@@ -11,10 +11,11 @@ import {
 	buildBusinessBrief,
 	buildBusinessSummary,
 	parseBusinessSummary,
+	renderBusinessLines,
 } from "../core/business-summary";
 import { normalizeFinding } from "../core/report-builder";
 import { findWatchdog } from "../core/watchdog-registry";
-import { fakeHoundsmanConfig } from "./fixtures/fake-project";
+import { alphaWatchdog, fakeHoundsmanConfig } from "./fixtures/fake-project";
 
 const facts: AstAnalysis["facts"] = {
 	language: "typescript",
@@ -145,6 +146,51 @@ describe("parseBusinessSummary", () => {
 		expect(summary?.flows.map((flow) => flow.name)).toEqual(["ok", "outro"]);
 		expect(summary?.flows[1]?.files).toEqual(["a", "b"]);
 	});
+
+	test("normaliza decisões declaradas e mantém os nonGoals", () => {
+		const summary = parseBusinessSummary({
+			intent: "Entregar o split",
+			nonGoals: ["não migra dados históricos"],
+			decisions: [
+				{
+					text: "Envio em fire-and-forget",
+					rationale: "latência do webhook",
+					files: ["src/alpha/a.ts"],
+				},
+				{ text: "   " },
+				{ rationale: "sem texto" },
+				{ text: "Migration gerada pelo CI" },
+			],
+		});
+		expect(summary?.decisions?.map((decision) => decision.text)).toEqual([
+			"Envio em fire-and-forget",
+			"Migration gerada pelo CI",
+		]);
+		expect(summary?.decisions?.[0]?.rationale).toBe("latência do webhook");
+		expect(summary?.decisions?.[0]?.files).toEqual(["src/alpha/a.ts"]);
+		expect(summary?.decisions?.[1]?.rationale).toBeUndefined();
+		expect(summary?.nonGoals).toEqual(["não migra dados históricos"]);
+	});
+});
+
+describe("renderBusinessLines", () => {
+	test("renderiza não-escopo e decisões declaradas", () => {
+		const summary = parseBusinessSummary({
+			intent: "Entregar o split",
+			nonGoals: ["não migra dados históricos"],
+			decisions: [
+				{
+					text: "Envio em fire-and-forget",
+					rationale: "latência do webhook",
+				},
+			],
+		});
+		const lines = summary ? renderBusinessLines(summary).join("\n") : "";
+		expect(lines).toContain("**Não é escopo:**");
+		expect(lines).toContain("- não migra dados históricos");
+		expect(lines).toContain("**Decisões declaradas (não são achados):**");
+		expect(lines).toContain("- Envio em fire-and-forget — latência do webhook");
+	});
 });
 
 describe("buildBusinessBrief", () => {
@@ -169,6 +215,8 @@ describe("buildBusinessBrief", () => {
 		});
 		expect(brief).toContain("/tmp/work/review/business-summary.json");
 		expect(brief).toContain('"invariants"');
+		expect(brief).toContain('"decisions"');
+		expect(brief).toContain("DECISIONS");
 		expect(brief).toContain("Modelo determinístico");
 		expect(brief).toContain("src/alpha/a.ts");
 		expect(brief).toContain("AGENTS.md");
@@ -254,5 +302,37 @@ describe("watchdog general", () => {
 		expect(markdown).toContain("## Obrigação de output (fluxo)");
 		expect(markdown).toContain("/tmp/business-summary.json");
 		expect(markdown).toContain("scenario");
+	});
+
+	test("brief recorta decisões por domínio e avisa que não é achado", () => {
+		const summary = parseBusinessSummary({
+			intent: "Entregar o split",
+			decisions: [
+				{ text: "Alpha fire-and-forget", files: ["src/alpha/a.ts"] },
+				{ text: "Beta sem retry", files: ["src/beta/b.ts"] },
+				{ text: "Decisão global" },
+			],
+		});
+		expect(summary).not.toBeNull();
+		if (!summary) throw new Error("modelo de intenção esperado");
+		const markdown = defaultRenderBrief(
+			{
+				watchdogId: alphaWatchdog.id,
+				files: ["src/alpha/a.ts"],
+				statuses: { "src/alpha/a.ts": { status: "modified" as const } },
+				deleted: [],
+				branch: "main",
+				outputPath: "/tmp/findings/alpha.json",
+				outputFormatPath: "OUTPUT-FORMAT.md",
+				docs: [],
+				business: summary,
+			},
+			alphaWatchdog,
+		).join("\n");
+		expect(markdown).toContain("Alpha fire-and-forget");
+		expect(markdown).toContain("Decisão global");
+		expect(markdown).not.toContain("Beta sem retry");
+		expect(markdown).toContain("decisão declarada");
+		expect(markdown).toContain("1 decisão(ões) fora do seu domínio");
 	});
 });

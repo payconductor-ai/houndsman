@@ -42,6 +42,16 @@ export type BusinessState = {
 	transitions?: string[];
 };
 
+/** Decisão/trade-off que o código assume deliberadamente (não é achado). */
+export type BusinessDecision = {
+	/** Decisão/trade-off que o código assume deliberadamente. */
+	text: string;
+	/** Por que foi escolhido (quando o diff/descrição deixar claro). */
+	rationale?: string;
+	/** Arquivos em que a decisão vale (para recortar por domínio). */
+	files?: string[];
+};
+
 /** Fonte do modelo de intenção. */
 export type BusinessSummarySource = "ai" | "reviewer" | "deterministic";
 
@@ -58,6 +68,8 @@ export type BusinessSummary = {
 	states: BusinessState[];
 	/** O que a PR explicitamente não se propõe a fazer. */
 	nonGoals?: string[];
+	/** Decisões/trade-offs deliberados — consequência delas não é achado. */
+	decisions?: BusinessDecision[];
 	/** Pontos que o revisor deve confirmar com o autor. */
 	openQuestions?: string[];
 };
@@ -84,10 +96,31 @@ const MAX_FLOWS = 12;
 const MAX_INVARIANTS = 12;
 const MAX_CONTRACTS = 12;
 const MAX_STATES = 8;
+const MAX_DECISIONS = 8;
 const MAX_FILES_PER_FLOW = 20;
 const MAX_SYMBOLS_PER_FLOW = 6;
 const MAX_PROMPT_FILES = 40;
 const MAX_SNIPPET_CHARS = 1_200;
+
+/**
+ * Seção de fatos do projeto — usada no brief de intenção e no de cada watchdog.
+ * `[]` quando não há fatos (a seção nunca é renderizada vazia).
+ */
+export function renderFactsSection(facts: readonly string[] | undefined): string[] {
+	const items = (facts ?? [])
+		.map((fact) => fact.trim())
+		.filter((fact) => fact.length > 0);
+	if (items.length === 0) return [];
+	return [
+		"## Fatos do projeto",
+		"",
+		"> Fatos verificados do projeto. **Não** reporte achado que contrarie um fato;",
+		"> se o fato parecer errado, registre a dúvida no campo `action` do finding mais próximo.",
+		"",
+		...items.map((item) => `- ${item}`),
+		"",
+	];
+}
 
 /** Corta o texto em `max` caracteres, sinalizando com reticências. */
 function truncate(value: string, max: number): string {
@@ -358,6 +391,26 @@ export function parseBusinessSummary(
 
 	const invariants = normalizeList(obj.invariants, MAX_INVARIANTS, 300) ?? [];
 	const nonGoals = normalizeList(obj.nonGoals, 8, 240);
+
+	const decisions: BusinessDecision[] = [];
+	if (Array.isArray(obj.decisions)) {
+		for (const item of obj.decisions) {
+			if (typeof item !== "object" || item === null) continue;
+			const entry = item as Record<string, unknown>;
+			const text = typeof entry.text === "string" ? entry.text.trim() : "";
+			if (!text) continue;
+			decisions.push({
+				text: truncate(text, 240),
+				rationale:
+					typeof entry.rationale === "string"
+						? truncate(entry.rationale, 240)
+						: undefined,
+				files: normalizeList(entry.files, MAX_FILES_PER_FLOW, 200),
+			});
+			if (decisions.length >= MAX_DECISIONS) break;
+		}
+	}
+
 	const openQuestions = normalizeList(obj.openQuestions, 8, 300);
 
 	if (
@@ -378,6 +431,7 @@ export function parseBusinessSummary(
 		contracts,
 		states,
 		nonGoals,
+		decisions: decisions.length > 0 ? decisions : undefined,
 		openQuestions,
 	};
 }
@@ -385,10 +439,32 @@ export function parseBusinessSummary(
 /** Linhas compactas do modelo de intenção (brief e resumo). */
 export function renderBusinessLines(
 	business: BusinessSummary,
-	limits = { flows: 6, invariants: 6, contracts: 6, states: 4 },
+	limits: {
+		flows: number;
+		invariants: number;
+		contracts: number;
+		states: number;
+		decisions?: number;
+		nonGoals?: number;
+	} = { flows: 6, invariants: 6, contracts: 6, states: 4 },
 ): string[] {
 	const lines: string[] = [];
 	if (business.intent) lines.push(`**Intenção:** ${truncate(business.intent, 400)}`);
+	if (business.nonGoals && business.nonGoals.length > 0) {
+		lines.push("", "**Não é escopo:**");
+		for (const item of business.nonGoals.slice(0, limits.nonGoals ?? 4)) {
+			lines.push(`- ${truncate(item, 240)}`);
+		}
+	}
+	if (business.decisions && business.decisions.length > 0) {
+		lines.push("", "**Decisões declaradas (não são achados):**");
+		for (const decision of business.decisions.slice(0, limits.decisions ?? 4)) {
+			const rationale = decision.rationale
+				? ` — ${truncate(decision.rationale, 200)}`
+				: "";
+			lines.push(`- ${truncate(decision.text, 240)}${rationale}`);
+		}
+	}
 	if (business.invariants.length > 0) {
 		lines.push("", "**Invariantes:**");
 		for (const item of business.invariants.slice(0, limits.invariants)) {
@@ -437,7 +513,12 @@ export function renderBusinessLines(
 	return lines;
 }
 
-/** Schema textual do output (repetido no brief e no harness maki). */
+/**
+ * Schema textual do output (repetido no brief e no harness maki).
+ *
+ * `decisions` registra escolhas deliberadas da PR — consequência direta delas
+ * não é achado, no máximo `action`/`openQuestions`.
+ */
 export const BUSINESS_SUMMARY_SCHEMA = `{
   "intent": "o que a PR promete entregar (1 parágrafo)",
   "flows": [
@@ -449,6 +530,7 @@ export const BUSINESS_SUMMARY_SCHEMA = `{
   ],
   "states": [{ "name": "estado", "transitions": ["A → B"] }],
   "nonGoals": ["fora do escopo"],
+  "decisions": [{ "text": "trade-off deliberado (NÃO é achado)", "rationale": "por quê", "files": ["caminho/relativo.ts"] }],
   "openQuestions": ["o que precisa ser confirmado"]
 }`;
 
@@ -467,6 +549,8 @@ export type BusinessBriefInput = {
 		symbols?: readonly string[];
 	}[];
 	docs?: readonly string[];
+	/** Fatos verificados do projeto — o modelo de intenção precisa respeitá-los. */
+	facts?: readonly string[];
 	context?: {
 		objective?: string;
 		motivation?: string;
@@ -507,12 +591,18 @@ export function buildBusinessBrief(input: BusinessBriefInput): string {
 		"3. **INVARIANTS** — o que precisa valer sempre (paridade de capacidade,",
 		"   credencial/conta correta, idempotência, estado consistente).",
 		"4. **CONTRACTS** — capacidades/interfaces e os lados que precisam concordar.",
-		"5. **STATES** — estados e transições afetados.",
+		"5. **DECISIONS** — liste as decisões/trade-offs deliberados que o código assume",
+		"   e que **NÃO** devem virar achado (ex.: fire-and-forget proposital, migration",
+		"   gerada pelo CI, retry ausente por decisão). Só o que o diff/descrição comprova;",
+		"   dúvida → `openQuestions`.",
+		"6. **STATES** — estados e transições afetados.",
 		"",
 		"Use apenas o que estiver no diff/arquivos do escopo. Se algo não estiver claro,",
 		"registre em `openQuestions` em vez de inventar.",
 		"",
 	];
+
+	lines.push(...renderFactsSection(input.facts));
 
 	if (input.context) {
 		lines.push("## Contexto da PR", "");
@@ -529,6 +619,8 @@ export function buildBusinessBrief(input: BusinessBriefInput): string {
 		invariants: 12,
 		contracts: 12,
 		states: 8,
+		decisions: 8,
+		nonGoals: 8,
 	});
 	if (starting.length > 0) {
 		lines.push(

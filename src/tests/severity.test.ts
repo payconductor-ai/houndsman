@@ -29,6 +29,8 @@ function finding(partial: Partial<Finding> & { rule: string }): Finding {
 		action: partial.action ?? "ação",
 		basis: partial.basis,
 		impactClass: partial.impactClass,
+		corroborated: partial.corroborated,
+		confidence: partial.confidence,
 		evidence: partial.evidence,
 		scenario: partial.scenario,
 	};
@@ -184,7 +186,7 @@ describe("anchorReports", () => {
 		expect(anchoring.diverged).toHaveLength(0);
 	});
 
-	test("emergente com flow-break e prova vira blocking", () => {
+	test("emergente com flow-break, prova e corroboração vira blocking", () => {
 		const anchoring = anchorReports(
 			[
 				report([
@@ -195,6 +197,7 @@ describe("anchorReports", () => {
 						impactClass: "flow-break",
 						scenario: "renovação de assinatura",
 						evidence: "await renew(data)",
+						corroborated: true,
 					}),
 				]),
 			],
@@ -206,6 +209,97 @@ describe("anchorReports", () => {
 			source: "impact",
 			resolved: "blocking",
 		});
+	});
+
+	test("flow-break sem corroboração cai para attention e reduz a confiança", () => {
+		const anchoring = anchorReports(
+			[
+				report([
+					finding({
+						rule: "Lógica: renovação não fecha o fluxo",
+						severity: "blocking",
+						basis: "logic",
+						impactClass: "flow-break",
+						scenario: "renovação de assinatura",
+						evidence: "await renew(data)",
+						confidence: 0.9,
+					}),
+				]),
+			],
+			declaredRules(),
+		);
+		const anchored = anchoring.reports[0]?.findings[0];
+		expect(anchored?.severity).toBe("attention");
+		expect(anchored?.confidence).toBe(0.72);
+		expect(anchoring.diverged[0]).toMatchObject({
+			source: "impact",
+			emitted: "blocking",
+			resolved: "attention",
+		});
+	});
+
+	test("flow-break corroborado sem cenário+evidência cai para attention", () => {
+		const anchoring = anchorReports(
+			[
+				report([
+					finding({
+						rule: "Domínio: estado sem tratamento",
+						severity: "blocking",
+						basis: "domain",
+						impactClass: "flow-break",
+						corroborated: true,
+						confidence: 0.5,
+					}),
+				]),
+			],
+			declaredRules(),
+		);
+		const anchored = anchoring.reports[0]?.findings[0];
+		expect(anchored?.severity).toBe("attention");
+		expect(anchored?.confidence).toBe(0.4);
+	});
+
+	test("regra não casada com impactClass usa o impacto (flow-break vira blocking)", () => {
+		const anchoring = anchorReports(
+			[
+				report([
+					finding({
+						rule: "Regra parafraseada fora do brief",
+						severity: "nit",
+						basis: "rule",
+						impactClass: "flow-break",
+						scenario: "checkout sem validação",
+						evidence: "charge(order)",
+						corroborated: true,
+					}),
+				]),
+			],
+			declaredRules(),
+		);
+		const anchored = anchoring.reports[0]?.findings[0];
+		expect(anchored?.severity).toBe("blocking");
+		expect(anchoring.classified).toBe(1);
+		expect(anchoring.unmatched).toBe(0);
+	});
+
+	test("regra resolvida mantém a severidade declarada mesmo sem corroboração", () => {
+		const anchoring = anchorReports(
+			[
+				report([
+					finding({
+						rule: "Nunca usar `any`.",
+						severity: "attention",
+						basis: "rule",
+						confidence: 0.4,
+					}),
+				]),
+			],
+			declaredRules(),
+		);
+		const anchored = anchoring.reports[0]?.findings[0];
+		expect(anchored?.severity).toBe("blocking");
+		expect(anchored?.confidence).toBe(0.4);
+		expect(anchoring.anchored).toBe(1);
 	});
 
 	test("flow-break sem cenário+evidência cai para attention", () => {

@@ -351,6 +351,104 @@ describe("prepare/finalize — mesmo commit", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Integração: adjudicação no finalize
+// ---------------------------------------------------------------------------
+
+describe("finalize — adjudicação de escopo", () => {
+	test("finding fora do diff é descartado e auditado no manifesto", async () => {
+		const repo = makeRepo();
+		const originalCwd = process.cwd();
+		const originalHome = process.env.HOUNDSMAN_HOME;
+		let storage: SQLiteStorageProvider | null = null;
+
+		try {
+			process.env.HOUNDSMAN_HOME = join(repo.cwd, ".home");
+			process.chdir(repo.cwd);
+
+			storage = new SQLiteStorageProvider(join(repo.cwd, "houndsman.db"));
+			const record = storage.getOrCreateReview({
+				repo: resolveRepoIdentity(),
+				branch: "main",
+				slug: "main",
+			});
+			const opts = {
+				...defaultOptions(),
+				base: repo.base,
+				head: "HEAD",
+				noJev: true,
+			};
+			const ctx = reviewContext(storage, record);
+			await prepare(ctx, fakeHoundsmanConfig, opts);
+
+			// `a.ts` está no diff (linha 1); `keep.ts` não foi tocado pela revisão.
+			const report = (findings: unknown[]) =>
+				`${JSON.stringify(
+					{
+						watchdogId: "alpha",
+						reviewedFiles: ["src/alpha/a.ts", "src/alpha/keep.ts"],
+						skipped: [],
+						findings,
+					},
+					null,
+					2,
+				)}\n`;
+			const finding = (file: string, message: string) => ({
+				rule: "nunca-usar-any",
+				severity: "blocking",
+				file,
+				line: 1,
+				message,
+				action: "corrigir",
+			});
+			writeFileSync(
+				ctx.work.findingFile("alpha"),
+				report([
+					finding("src/alpha/a.ts", "achado no escopo"),
+					finding("src/alpha/keep.ts", "achado fora do escopo"),
+				]),
+			);
+			writeFileSync(
+				ctx.work.findingFile("general"),
+				`${JSON.stringify(
+					{
+						watchdogId: "general",
+						reviewedFiles: ["src/alpha/a.ts"],
+						skipped: [],
+						findings: [],
+					},
+					null,
+					2,
+				)}\n`,
+			);
+
+			const result = finalize(ctx, fakeHoundsmanConfig, opts);
+			expect(result.messages.join("\n")).toContain(
+				"Adjudicação: 1 achado(s) descartado(s)",
+			);
+
+			const files = Object.values(
+				storage.readFindings(record.id)?.findings ?? {},
+			).map((state) => state.file);
+			expect(files).toEqual(["src/alpha/a.ts"]);
+
+			const manifest = JSON.parse(
+				storage.readArtifact(record.id, "manifest.json")?.content ?? "{}",
+			) as { ingestion?: { coerced?: { field: string; reason: string }[] } };
+			const coerced = manifest.ingestion?.coerced ?? [];
+			expect(coerced).toHaveLength(1);
+			expect(coerced[0]?.field).toBe("adjudication");
+			expect(coerced[0]?.reason).toContain("fora-do-escopo");
+		} finally {
+			storage?.close();
+			process.chdir(originalCwd);
+			if (originalHome === undefined) delete process.env.HOUNDSMAN_HOME;
+			else process.env.HOUNDSMAN_HOME = originalHome;
+			repo.cleanup();
+		}
+	}, 30_000);
+});
+
+// ---------------------------------------------------------------------------
 // Run vazia
 // ---------------------------------------------------------------------------
 

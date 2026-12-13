@@ -5,7 +5,7 @@
  * `HoundsmanConfig` — não há caminhos de arquivo do projeto na config.
  */
 
-import { GENERAL_WATCHDOG_ID } from "./builtins";
+import { BUILTIN_WATCHDOGS, GENERAL_WATCHDOG_ID } from "./builtins";
 import type { HoundsmanConfig } from "./config";
 import { env } from "./env";
 import { JevQuestionFactory } from "./jev";
@@ -35,12 +35,18 @@ function checkDefinitions(config: HoundsmanConfig, problems: string[]): void {
 	}
 }
 
-/** Todo watchdog precisa declarar ao menos um arquivo em `classify` (fallback isento). */
+/**
+ * Todo watchdog precisa declarar ao menos um arquivo em `classify` (fallback isento).
+ *
+ * O `general` é isento: o motor o injeta com **todos** os arquivos alterados, então
+ * a classificação por domínio não se aplica.
+ */
 function checkClassification(config: HoundsmanConfig, problems: string[]): void {
 	for (const id of config.watchdogIds) {
 		const def = config.watchdogs[id];
 		if (!def) continue;
 		if (def.fallback) continue;
+		if (id === GENERAL_WATCHDOG_ID) continue;
 		if (!def.classify || def.classify.length === 0) {
 			problems.push(`Watchdog '${id}' não declara nenhum padrão em 'classify'`);
 		}
@@ -76,6 +82,57 @@ function checkReservedIds(config: HoundsmanConfig, warnings: string[]): void {
 			`watchdogs['${GENERAL_WATCHDOG_ID}'] usa um id reservado — os metadados são mesclados ao piso de lógica do motor.`,
 		);
 	}
+}
+
+/** Ids embutidos (reservados) — injetados pelo motor, sem arquivo na camada. */
+const BUILTIN_WATCHDOG_IDS = new Set<string>(Object.keys(BUILTIN_WATCHDOGS));
+
+/** `foo.ts` → `foo`; `null` para `index.ts` e para quem não é watchdog. */
+function watchdogIdFromFile(name: string): string | null {
+	const base = name.split(/[\\/]/).pop() ?? "";
+	if (!base.endsWith(".ts")) return null;
+	const id = base.slice(0, -".ts".length);
+	if (!id || id === "index") return null;
+	return id;
+}
+
+/**
+ * Drift entre a camada de arquivos e o registry: watchdog declarado em
+ * `.houndsman/watchdogs/foo.ts` sem id correspondente (config morta) e id
+ * registrado sem arquivo correspondente.
+ *
+ * A leitura do diretório é injetada (`listFiles`) para manter a função pura e
+ * testável; `checkRegistry` só roda esta checagem quando o callback existe.
+ */
+export function checkWatchdogFiles(
+	config: HoundsmanConfig,
+	listFiles: () => readonly string[],
+): string[] {
+	const warnings: string[] = [];
+	let files: readonly string[];
+	try {
+		files = listFiles();
+	} catch {
+		return warnings;
+	}
+	const registered = new Set<string>(config.watchdogIds);
+	const fromFiles = new Set<string>();
+	for (const name of files) {
+		const id = watchdogIdFromFile(name);
+		if (!id) continue;
+		fromFiles.add(id);
+		if (registered.has(id)) continue;
+		warnings.push(
+			`watchdog '${id}' declarado em arquivo mas ausente de WATCHDOG_DEFINITIONS (config morta)`,
+		);
+	}
+	for (const id of config.watchdogIds) {
+		if (fromFiles.has(id) || BUILTIN_WATCHDOG_IDS.has(id)) continue;
+		warnings.push(
+			`watchdog '${id}' registrado sem arquivo em .houndsman/watchdogs/${id}.ts`,
+		);
+	}
+	return warnings;
 }
 
 /** Findings emergentes exigem ao menos uma regra de lógica/domínio como piso. */
@@ -428,7 +485,16 @@ function checkAiConfig(
 	}
 }
 
-export function checkRegistry(config: HoundsmanConfig): {
+/** Opções de validação que dependem de I/O (injetadas pelo chamador). */
+export type RegistryCheckOptions = {
+	/** Nomes de arquivo em `.houndsman/watchdogs/` — habilita a checagem de drift. */
+	listWatchdogFiles?: () => readonly string[];
+};
+
+export function checkRegistry(
+	config: HoundsmanConfig,
+	options: RegistryCheckOptions = {},
+): {
 	problems: string[];
 	warnings: string[];
 	jevQuestions: number;
@@ -440,6 +506,9 @@ export function checkRegistry(config: HoundsmanConfig): {
 	checkClassification(config, problems);
 	checkFallbacks(config, warnings);
 	checkReservedIds(config, warnings);
+	if (options.listWatchdogFiles) {
+		warnings.push(...checkWatchdogFiles(config, options.listWatchdogFiles));
+	}
 	checkEmergent(config, warnings);
 	checkRendering(problems);
 	checkRulePolarity(config, warnings);

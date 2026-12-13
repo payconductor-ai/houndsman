@@ -47,6 +47,8 @@ export type Finding = {
 	 * `core/severity.ts`; o valor emitido em `severity` é ignorado quando presente.
 	 */
 	impactClass?: string;
+	/** O achado foi reportado por duas passadas independentes (fluxo + adversarial). */
+	corroborated?: boolean;
 	/**
 	 * Commit em que o achado foi observado (interno). Preenchido nos carry-over
 	 * do review incremental — preserva a referência para a verificação (verify).
@@ -244,6 +246,7 @@ function coerceFinding(item: unknown): {
 			scenario: textOf(raw.scenario),
 			impact: textOf(raw.impact),
 			impactClass: textOf(raw.impactClass),
+			corroborated: raw.corroborated === true ? true : undefined,
 			confidence: typeof raw.confidence === "number" ? raw.confidence : undefined,
 			basis,
 		},

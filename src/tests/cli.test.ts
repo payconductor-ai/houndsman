@@ -410,6 +410,31 @@ describe("cli smoke — imports dinâmicos", () => {
 		}
 	});
 
+	test("doctor avisa sobre watchdog órfão em .houndsman/watchdogs", () => {
+		const project = makeProject();
+		try {
+			const dir = join(project.cwd, ".houndsman", "watchdogs");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "default.ts"), "export default {};\n");
+			const result = runCli(project.cwd, ["doctor", "--no-ping"]);
+			expect(result.code).toBe(0);
+			expect(result.stdout).toContain("config morta");
+		} finally {
+			project.cleanup();
+		}
+	});
+
+	test("doctor sem a camada de watchdogs segue fail-open (sem drift)", () => {
+		const project = makeProject();
+		try {
+			const result = runCli(project.cwd, ["doctor", "--no-ping"]);
+			expect(result.code).toBe(0);
+			expect(result.stdout).not.toContain("registrado sem arquivo");
+		} finally {
+			project.cleanup();
+		}
+	});
+
 	test("context é fail-open sem PR (import lazy de commands/context)", () => {
 		const project = makeProject();
 		try {

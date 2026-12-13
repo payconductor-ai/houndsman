@@ -7,7 +7,11 @@
 
 import type { AstDelta } from "./ast/types";
 import { GENERAL_WATCHDOG_ID } from "./builtins";
-import { type BusinessSummary, renderBusinessLines } from "./business-summary";
+import {
+	type BusinessSummary,
+	renderBusinessLines,
+	renderFactsSection,
+} from "./business-summary";
 import { formatRanges, formatSymbols } from "./changed-scope";
 import {
 	type Rule,
@@ -26,7 +30,7 @@ import {
  * piso, mas a revisão começa entendendo o que a mudança deve entregar.
  */
 export const PROCEDURE: readonly string[] = [
-	"1. **RECONSTRUCT** — leia o recorte do *Modelo de intenção (negócio)* e diga para si mesmo o que a mudança DEVE entregar (fluxos, invariantes, contratos). Sem modelo, derive do contexto da PR.",
+	"1. **RECONSTRUCT** — leia o recorte do *Modelo de intenção (negócio)* e diga para si mesmo o que a mudança DEVE entregar (fluxos, invariantes, contratos). Liste as **decisões declaradas**: consequência delas não é achado. Sem modelo, derive do contexto da PR.",
 	"2. **SCOPE** — os *Trechos alterados (diff)* já estão no brief: **não releia o arquivo inteiro** para vê-los. Trecho com o marcador `… [trecho truncado]` pode ser aberto, uma vez, para o restante.",
 	"3. **TRACE** — siga cada símbolo alterado até seus chamadores, adapters e tipos compartilhados **dentro do seu domínio** (use os importadores do AST), **dentro do orçamento de exploração** (seção acima). Priorize os arquivos de maior churn.",
 	"4. **GREP** — use as regras críticas/anti-padrões como heurística para localizar violações nas faixas alteradas, **dentro do orçamento**. Pare quando tiver a prova: repetir busca não aumenta certeza.",
@@ -323,8 +327,20 @@ function scopeBusinessToFiles(
 			flow.files.length === 0 ||
 			flow.files.some((file) => own.has(normalize(file))),
 	);
-	if (flows.length === business.flows.length) return business;
-	return { ...business, flows };
+	// Decisões seguem o mesmo recorte: decisão sem `files` vale para o modelo todo.
+	const decisions = (business.decisions ?? []).filter(
+		(decision) =>
+			!decision.files ||
+			decision.files.length === 0 ||
+			decision.files.some((file) => own.has(normalize(file))),
+	);
+	if (
+		flows.length === business.flows.length &&
+		decisions.length === (business.decisions?.length ?? 0)
+	) {
+		return business;
+	}
+	return { ...business, flows, decisions };
 }
 
 /**
@@ -341,6 +357,8 @@ function businessSection(args: WatchdogRenderArgs): string[] {
 		? business
 		: { ...scopeBusinessToFiles(business, args.files), openQuestions: [] };
 	const omitted = business.flows.length - scoped.flows.length;
+	const omittedDecisions =
+		(business.decisions?.length ?? 0) - (scoped.decisions?.length ?? 0);
 	// O caminho canônico só interessa a quem reconstrói o modelo (`general`):
 	// nos demais, citá-lo induzia uma leitura extra do JSON completo.
 	const canonical =
@@ -351,6 +369,8 @@ function businessSection(args: WatchdogRenderArgs): string[] {
 		"## Modelo de intenção (negócio)",
 		"",
 		`> Fonte: ${BUSINESS_SOURCE_LABEL[business.source]}${canonical}. Use para saber o que a mudança **deve** entregar; não é achado.`,
+		"> Achado que for consequência direta de uma **decisão declarada** não é achado:",
+		"> no máximo vira `action`/`openQuestions`.",
 		"",
 	];
 	if (!isGeneral) {
@@ -359,14 +379,33 @@ function businessSection(args: WatchdogRenderArgs): string[] {
 			...(omitted > 0
 				? [`> ${omitted} fluxo(s) fora do seu domínio foram omitidos.`]
 				: []),
+			...(omittedDecisions > 0
+				? [
+						`> ${omittedDecisions} decisão(ões) fora do seu domínio foram omitidas.`,
+					]
+				: []),
 			"",
 		);
 	}
 	const rendered = renderBusinessLines(
 		scoped,
 		isGeneral
-			? { flows: 12, invariants: 12, contracts: 12, states: 8 }
-			: { flows: 3, invariants: 6, contracts: 2, states: 2 },
+			? {
+					flows: 12,
+					invariants: 12,
+					contracts: 12,
+					states: 8,
+					decisions: 8,
+					nonGoals: 8,
+				}
+			: {
+					flows: 3,
+					invariants: 6,
+					contracts: 2,
+					states: 2,
+					decisions: 4,
+					nonGoals: 4,
+				},
 	);
 	while (rendered[0] === "") rendered.shift();
 	lines.push(...rendered, "");
@@ -613,6 +652,7 @@ export function defaultRenderBrief(
 	lines.push(...aiPlanSection(args));
 	lines.push(...astSection(args));
 	lines.push(...optionalList("Prioridade de leitura", def.reviewFocus));
+	lines.push(...renderFactsSection(def.facts));
 	lines.push(
 		"## Regras (por severidade)",
 		"",

@@ -196,6 +196,20 @@ export type HoundsmanPriority = {
 };
 
 /**
+ * Adjudicação determinística dos findings no `--finalize`.
+ *
+ * Antes do dedupe, cada achado é confrontado com o escopo do diff e com o
+ * conteúdo atual do arquivo. O que não se sustenta é descartado com motivo
+ * auditável em `manifest.json` (`ingestion.coerced`, `field: "adjudication"`).
+ */
+export type HoundsmanAdjudication = {
+	/** Gate de escopo do diff (default true). */
+	scope?: boolean;
+	/** Gate de evidência literal no arquivo (default true). */
+	evidence?: boolean;
+};
+
+/**
  * Configuração completa do motor de revisão para um projeto.
  *
  * `TId` é o union de ids de watchdog do projeto (ex.: `WatchdogId`).
@@ -223,10 +237,21 @@ export type HoundsmanConfig<TId extends string = string> = {
 	 * do diff e no recorte do `general` — a primeira regra que casar vence.
 	 */
 	priorities?: readonly HoundsmanPriority[];
+	/**
+	 * Fatos verificados do projeto (não são regras): vão para todos os briefs e
+	 * para o passo de intenção. Um achado que contrarie um fato não deve ser
+	 * reportado — o watchdog registra a dúvida em `action` em vez de acusar.
+	 */
+	facts?: readonly string[];
 	/** Docs sempre incluídos nos briefs (default: `DEFAULT_ALWAYS_INCLUDE_DOCS`). */
 	alwaysIncludeDocs?: readonly string[];
 	/** Limites de triage para PRs grandes (default: `DEFAULT_MAX_FILES_PER_BRIEF`). */
 	budgets?: HoundsmanBudgets;
+	/**
+	 * Adjudicação dos findings no `--finalize` (default: ambos os gates ligados).
+	 * Descartar em vez de deixar ruído na triagem; cada descarte fica no manifesto.
+	 */
+	adjudication?: HoundsmanAdjudication;
 	/** Concorrência das fases paralelas internas. */
 	concurrency?: HoundsmanConcurrency;
 	/** AST determinístico (classificação estrutural, brief e impacto). */

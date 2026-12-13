@@ -11,6 +11,31 @@ import type { HoundsmanConfig } from "./config";
 import { Watchdog, type WatchdogContext } from "./domain/watchdog";
 import type { WatchdogDefinition } from "./types";
 
+/** Fatos sem repetição de texto (globais primeiro; vazio/em branco é ignorado). */
+function uniqueFacts(...lists: (readonly string[] | undefined)[]): string[] {
+	const seen = new Set<string>();
+	const facts: string[] = [];
+	for (const list of lists) {
+		for (const item of list ?? []) {
+			const fact = item.trim();
+			if (fact.length === 0 || seen.has(fact)) continue;
+			seen.add(fact);
+			facts.push(fact);
+		}
+	}
+	return facts;
+}
+
+/** Injeta os fatos resolvidos na definição (sem alocar quando não há nenhum). */
+function withFacts(
+	definition: WatchdogDefinition,
+	...lists: (readonly string[] | undefined)[]
+): WatchdogDefinition {
+	const facts = uniqueFacts(...lists);
+	if (facts.length === 0) return definition;
+	return { ...definition, facts };
+}
+
 /** Coleção tipada de watchdogs do projeto. */
 export class WatchdogRegistry<TId extends string = string> {
 	private readonly config: HoundsmanConfig<TId>;
@@ -43,13 +68,18 @@ export class WatchdogRegistry<TId extends string = string> {
 	 * Resolve a definição: config primeiro, built-in depois. O `general` é
 	 * reservado e sempre inclui o piso de lógica do motor (mesmo se o consumidor
 	 * declarar um watchdog com esse id).
+	 *
+	 * Os fatos globais do projeto entram em toda definição resolvida (o brief
+	 * recebe tanto os globais quanto os do domínio).
 	 */
 	private definitionOf(watchdogId: string): WatchdogDefinition | null {
 		const configured = this.config.watchdogs[watchdogId as TId];
-		if (watchdogId === GENERAL_WATCHDOG_ID) {
-			return mergeGeneralWatchdog(configured);
-		}
-		return configured ?? builtinWatchdog(watchdogId);
+		const definition =
+			watchdogId === GENERAL_WATCHDOG_ID
+				? mergeGeneralWatchdog(configured)
+				: (configured ?? builtinWatchdog(watchdogId));
+		if (!definition) return null;
+		return withFacts(definition, this.config.facts, configured?.facts);
 	}
 
 	/** Nome legível (default: o próprio id). */

@@ -1,0 +1,333 @@
+/**
+ * Adjudicação determinística — escopo do diff + existência da linha/evidência.
+ *
+ * Congela a regra que separa achado de ruído no `--finalize`: linha fora das
+ * faixas alteradas, linha além do fim do arquivo e evidência que não está no
+ * conteúdo são descartados; arquivo ilegível e escopo ausente são fail-open.
+ */
+
+import { describe, expect, test } from "bun:test";
+import {
+	type AdjudicationOptions,
+	adjudicateReports,
+	adjudicationCoercions,
+	adjudicationMessage,
+} from "../core/adjudication";
+import type { ChangedScope } from "../core/changed-scope";
+import type { Finding, WatchdogReport } from "../core/report-builder";
+
+const SCOPE: ChangedScope = {
+	"src/a.ts": {
+		ranges: [{ start: 10, end: 12 }],
+		symbols: [],
+		source: "hunks",
+	},
+};
+
+/** Conteúdo com 12 linhas (1-based) para os testes de linha/evidência. */
+const CONTENT = Array.from({ length: 12 }, (_, index) => `linha ${index + 1}`).join("\n");
+
+function finding(overrides: Partial<Finding> = {}): Finding {
+	return {
+		rule: "Evitar: retorno cru",
+		severity: "attention",
+		file: "src/a.ts",
+		message: "mensagem",
+		action: "corrigir",
+		...overrides,
+	};
+}
+
+function report(findings: Finding[], watchdogId = "api"): WatchdogReport {
+	return { watchdogId, reviewedFiles: [], skipped: [], findings };
+}
+
+function options(overrides: Partial<AdjudicationOptions> = {}): AdjudicationOptions {
+	return {
+		scope: SCOPE,
+		readFile: (file) => (file === "src/a.ts" ? CONTENT : null),
+		...overrides,
+	};
+}
+
+describe("adjudicateReports — escopo", () => {
+	test("linha fora das faixas alteradas é descartada", () => {
+		const result = adjudicateReports([report([finding({ line: 2 })])], options());
+
+		expect(result.reports[0]?.findings).toEqual([]);
+		expect(result.rejected).toEqual([
+			{
+				watchdogId: "api",
+				file: "src/a.ts",
+				rule: "Evitar: retorno cru",
+				line: 2,
+				reason: "fora-do-escopo",
+				detail: "linha fora das faixas alteradas",
+			},
+		]);
+	});
+
+	test("linha dentro das faixas é mantida", () => {
+		const kept = finding({ line: 11 });
+
+		const result = adjudicateReports([report([kept])], options());
+
+		expect(result.rejected).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([kept]);
+	});
+
+	test("arquivo fora do diff é descartado (com e sem linha)", () => {
+		const result = adjudicateReports(
+			[
+				report([
+					finding({ file: "src/b.ts", line: 1 }),
+					finding({ file: "src/b.ts", rule: "sem linha" }),
+				]),
+			],
+			options(),
+		);
+
+		expect(result.reports[0]?.findings).toEqual([]);
+		expect(result.rejected.map((item) => item.reason)).toEqual([
+			"fora-do-escopo",
+			"fora-do-escopo",
+		]);
+		expect(result.rejected.map((item) => item.detail)).toEqual([
+			"arquivo fora do diff",
+			"arquivo fora do diff",
+		]);
+	});
+
+	test("arquivo deletado é isento do gate de escopo", () => {
+		const kept = finding({ file: "src/old.ts", line: 40 });
+
+		const result = adjudicateReports(
+			[report([kept])],
+			options({ deleted: ["src/old.ts"] }),
+		);
+
+		expect(result.rejected).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([kept]);
+	});
+
+	test("achado de arquivo (sem linha) sobrevive a faixas vazias", () => {
+		const kept = finding({ file: "src/renamed.ts" });
+
+		const result = adjudicateReports(
+			[report([kept])],
+			options({
+				scope: {
+					"src/renamed.ts": { ranges: [], symbols: [], source: "hunks" },
+				},
+			}),
+		);
+
+		expect(result.rejected).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([kept]);
+	});
+
+	test("faixas vazias (renomeado/binário) descartam achado com linha", () => {
+		const result = adjudicateReports(
+			[report([finding({ file: "src/renamed.ts", line: 3 })])],
+			options({
+				scope: {
+					"src/renamed.ts": { ranges: [], symbols: [], source: "hunks" },
+				},
+			}),
+		);
+
+		expect(result.rejected[0]?.reason).toBe("fora-do-escopo");
+	});
+});
+
+describe("adjudicateReports — evidência e linha", () => {
+	test("linha além do fim do arquivo é descartada", () => {
+		const result = adjudicateReports(
+			[report([finding({ line: 99, evidence: "linha 99" })])],
+			options(),
+		);
+
+		expect(result.rejected).toEqual([
+			{
+				watchdogId: "api",
+				file: "src/a.ts",
+				rule: "Evitar: retorno cru",
+				line: 99,
+				reason: "linha-inexistente",
+				detail: "linha 99 além do fim do arquivo (12 linha(s))",
+			},
+		]);
+	});
+
+	test("evidência ausente é descartada (espaços normalizados)", () => {
+		const result = adjudicateReports(
+			[report([finding({ line: 11, evidence: "const valor = await buscar()" })])],
+			options(),
+		);
+
+		expect(result.rejected[0]?.reason).toBe("evidencia-ausente");
+		expect(result.rejected[0]?.detail).toBe("evidência não encontrada em src/a.ts");
+	});
+
+	test("evidência presente mantém o achado, mesmo com espaços diferentes", () => {
+		const kept = finding({ line: 11, evidence: "  linha    11 " });
+
+		const result = adjudicateReports([report([kept])], options());
+
+		expect(result.rejected).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([kept]);
+	});
+
+	test("evidência curta não é checada", () => {
+		const kept = finding({ line: 11, evidence: "xx" });
+
+		const result = adjudicateReports([report([kept])], options());
+
+		expect(result.rejected).toEqual([]);
+	});
+
+	test("arquivo ilegível é fail-open", () => {
+		const kept = finding({ line: 11, evidence: "nada a ver com o conteúdo" });
+
+		const result = adjudicateReports(
+			[report([kept])],
+			options({ readFile: () => null }),
+		);
+
+		expect(result.rejected).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([kept]);
+	});
+
+	test("leitor que lança é tratado como ilegível", () => {
+		const kept = finding({ line: 11, evidence: "nada a ver com o conteúdo" });
+
+		const result = adjudicateReports(
+			[report([kept])],
+			options({
+				readFile: () => {
+					throw new Error("EACCES");
+				},
+			}),
+		);
+
+		expect(result.rejected).toEqual([]);
+	});
+
+	test("evidência é checada antes do escopo", () => {
+		const result = adjudicateReports(
+			[report([finding({ line: 2, evidence: "const valor = await buscar()" })])],
+			options(),
+		);
+
+		expect(result.rejected[0]?.reason).toBe("evidencia-ausente");
+	});
+});
+
+describe("adjudicateReports — gates", () => {
+	test("checkScope: false mantém achado fora das faixas", () => {
+		const kept = finding({ line: 2 });
+
+		const result = adjudicateReports(
+			[report([kept])],
+			options({ checkScope: false }),
+		);
+
+		expect(result.rejected).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([kept]);
+	});
+
+	test("checkEvidence: false mantém evidência que não existe no arquivo", () => {
+		const kept = finding({ line: 11, evidence: "const valor = await buscar()" });
+
+		const result = adjudicateReports(
+			[report([kept])],
+			options({ checkEvidence: false }),
+		);
+
+		expect(result.rejected).toEqual([]);
+	});
+});
+
+describe("adjudicateReports — invariantes", () => {
+	test("não muta relatórios nem findings de entrada", () => {
+		const discarded = finding({ line: 2 });
+		const kept = finding({ line: 11 });
+		const input = report([discarded, kept]);
+
+		const result = adjudicateReports([input], options());
+
+		expect(input.findings).toEqual([discarded, kept]);
+		expect(result.reports[0]?.findings).toEqual([kept]);
+		expect(result.reports[0]).not.toBe(input);
+	});
+
+	test("relatório sem findings permanece no array", () => {
+		const result = adjudicateReports(
+			[report([finding({ line: 2 })]), report([], "logic")],
+			options(),
+		);
+
+		expect(result.reports.map((item) => item.watchdogId)).toEqual(["api", "logic"]);
+		expect(result.reports[0]?.findings).toEqual([]);
+	});
+
+	test("preserva a ordem dos relatórios e dos achados mantidos", () => {
+		const first = finding({ line: 10, rule: "primeiro" });
+		const second = finding({ line: 12, rule: "segundo" });
+
+		const result = adjudicateReports(
+			[report([finding({ line: 1 }), first, second]), report([first], "logic")],
+			options(),
+		);
+
+		expect(result.reports[0]?.findings).toEqual([first, second]);
+		expect(result.rejected.map((item) => item.line)).toEqual([1]);
+	});
+});
+
+describe("adjudicationMessage", () => {
+	test("resume os descartes por motivo", () => {
+		const result = adjudicateReports(
+			[
+				report([
+					finding({ line: 2 }),
+					finding({ file: "src/b.ts", line: 1 }),
+					finding({ line: 11, evidence: "const valor = await buscar()" }),
+				]),
+			],
+			options(),
+		);
+
+		expect(adjudicationMessage(result)).toBe(
+			"Adjudicação: 3 achado(s) descartado(s) — 2 fora do escopo, 1 sem evidência literal.",
+		);
+	});
+
+	test("sem descartes devolve undefined", () => {
+		const result = adjudicateReports([report([finding({ line: 11 })])], options());
+
+		expect(adjudicationMessage(result)).toBeUndefined();
+	});
+});
+
+describe("adjudicationCoercions", () => {
+	test("mapeia cada rejeição no registro do manifesto", () => {
+		const result = adjudicateReports(
+			[report([finding({ line: 2 }), finding({ line: 99, evidence: "linha 99" })])],
+			options(),
+		);
+
+		expect(adjudicationCoercions(result.rejected)).toEqual([
+			{
+				file: "src/a.ts",
+				field: "adjudication",
+				reason: "fora-do-escopo: linha fora das faixas alteradas",
+			},
+			{
+				file: "src/a.ts",
+				field: "adjudication",
+				reason: "linha-inexistente: linha 99 além do fim do arquivo (12 linha(s))",
+			},
+		]);
+	});
+});

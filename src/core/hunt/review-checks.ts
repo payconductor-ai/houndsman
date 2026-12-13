@@ -138,6 +138,33 @@ export function briefDomainFiles(brief: string): string[] {
 	return files;
 }
 
+/**
+ * Fatos do projeto declarados pelo brief (`## Fatos do projeto`).
+ *
+ * Lê os bullets `- ` da seção e para no próximo `##`; `[]` quando o brief não
+ * a traz. Cada fato exige veredito no checklist, como fluxos e invariantes.
+ */
+export function briefFacts(brief: string): string[] {
+	const lines = brief.split(/\r?\n/);
+	const facts: string[] = [];
+	let inside = false;
+	for (const line of lines) {
+		if (/^##\s+Fatos do projeto/i.test(line)) {
+			inside = true;
+			continue;
+		}
+		if (inside) {
+			if (/^##\s+/.test(line)) break;
+			const match = line.match(/^-\s+(.+)$/);
+			if (match) {
+				const fact = match[1].trim();
+				if (fact) facts.push(fact);
+			}
+		}
+	}
+	return facts;
+}
+
 /** Normaliza a lista de verificações devolvida pelo JSON do watchdog. */
 export function parseReviewChecks(raw: unknown): ReviewCheck[] {
 	if (typeof raw !== "object" || raw === null) return [];
@@ -279,16 +306,16 @@ export function mergeRuleChecks(
  *
  * Fluxos são recortados pelos arquivos do domínio (o brief já faz o mesmo
  * recorte); invariantes valem para todos — são o contrato de negócio da PR.
+ * Os fatos do projeto entram sempre: um achado que os contrarie não vale.
  */
 export function expectedReviewItems(
 	brief: string,
 	business: BusinessSummary | null | undefined,
 	watchdogId: string,
 ): string[] {
-	if (!business) return [];
 	const isGeneral = watchdogId === GENERAL_WATCHDOG_ID;
 	const own = new Set(briefDomainFiles(brief));
-	const flows = business.flows
+	const flows = (business?.flows ?? [])
 		.filter(
 			(flow) =>
 				isGeneral ||
@@ -297,7 +324,7 @@ export function expectedReviewItems(
 				flow.files.some((file) => own.has(normalizePath(file))),
 		)
 		.map((flow) => flow.name);
-	const items = [...flows, ...business.invariants];
+	const items = [...flows, ...(business?.invariants ?? []), ...briefFacts(brief)];
 	const seen = new Set<string>();
 	const unique: string[] = [];
 	for (const item of items) {
@@ -434,7 +461,8 @@ export function businessScore(summary: BusinessSummary | null | undefined): numb
 		summary.flows.length * 3 +
 		summary.invariants.length +
 		summary.contracts.length * 2 +
-		summary.states.length
+		summary.states.length +
+		(summary.decisions?.length ?? 0) * 2
 	);
 }
 

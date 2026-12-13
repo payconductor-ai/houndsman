@@ -11,7 +11,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { type BusinessSummary, parseBusinessSummary } from "../business-summary";
-import { parseWatchdogReport, type WatchdogReport } from "../report-builder";
+import { occurrenceKey } from "../finding-identity";
+import {
+	type Finding,
+	parseWatchdogReport,
+	type WatchdogReport,
+} from "../report-builder";
 import { systemClock } from "../services/clock";
 import type { ReviewWorkArea } from "../storage/work-area";
 import { renderHuntIntentPrompt, renderIntentRetrySuffix } from "./maki-intent-prompt";
@@ -522,7 +527,8 @@ export class HuntRunner {
 			const numTurns = (accumulated.numTurns ?? 0) - turnsBefore;
 			if (opinion.ok) {
 				const before = report.findings.length;
-				report = mergeReport(report, opinion.report);
+				// Só a passada adversarial corrobora: ela parte dos achados já cobertos.
+				report = mergeReport(report, opinion.report, { corroborate: true });
 				checks = mergeChecks(checks, opinion.checks);
 				ruleChecks = mergeRuleChecks(ruleChecks, opinion.ruleChecks);
 				reviewerBusiness = richerBusiness(
@@ -763,13 +769,35 @@ function reviewerBusinessOf(raw: unknown): BusinessSummary | undefined {
 }
 
 /** Une as duas passadas: achados por chave, cobertura declarada por união. */
-function mergeReport(first: WatchdogReport, second: WatchdogReport): WatchdogReport {
+function mergeReport(
+	first: WatchdogReport,
+	second: WatchdogReport,
+	options: { corroborate?: boolean } = {},
+): WatchdogReport {
+	const findings = mergeFindings(first.findings, second.findings);
 	return {
 		watchdogId: first.watchdogId,
 		reviewedFiles: [...new Set([...first.reviewedFiles, ...second.reviewedFiles])],
 		skipped: [...new Set([...first.skipped, ...second.skipped])],
-		findings: mergeFindings(first.findings, second.findings),
+		findings: options.corroborate
+			? markCorroborated(findings, first.findings)
+			: findings,
 	};
+}
+
+/**
+ * Marca como corroborado o achado que a segunda passada **confirmou** — isto é,
+ * cuja chave já existia na primeira. Achado que só a passada adversarial trouxe
+ * não é corroboração: é um achado novo.
+ */
+function markCorroborated(findings: Finding[], first: readonly Finding[]): Finding[] {
+	if (first.length === 0) return findings;
+	const confirmed = new Set(first.map((finding) => occurrenceKey(finding)));
+	return findings.map((finding) =>
+		confirmed.has(occurrenceKey(finding))
+			? { ...finding, corroborated: true }
+			: finding,
+	);
 }
 
 /** Cobertura declarada dos arquivos do domínio do brief. */

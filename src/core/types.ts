@@ -193,6 +193,11 @@ export type WatchdogDefinition = WatchdogMeta & {
 	reviewFocus?: readonly string[];
 	/** O que NUNCA carregar/enviar (ex-`NÃO carregar`). Opcional. */
 	exclude?: readonly string[];
+	/**
+	 * Fatos verificados do projeto (não são regras): um achado que os contrarie
+	 * não deve ser reportado.
+	 */
+	facts?: readonly string[];
 	/** Render customizado do brief; se omitido usa `defaultRenderBrief`.
 	 *  Recebe a própria definição (`def`) para reutilizar `defaultRenderBrief`
 	 *  sem criar dependência de runtime `registry → core`. */

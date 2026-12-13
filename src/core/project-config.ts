@@ -9,6 +9,7 @@
 import type {
 	AiProviderKind,
 	AiProviderOptions,
+	HoundsmanAdjudication,
 	HoundsmanAi,
 	HoundsmanAiFeatures,
 	HoundsmanAst,
@@ -89,6 +90,21 @@ export class ProjectConfig<TId extends string = string> {
 		return value !== undefined && value > 0 ? value : DEFAULT_MAX_FILES_PER_BRIEF;
 	}
 
+	/** Config de adjudicação (objeto vazio quando ausente). */
+	get adjudication(): HoundsmanAdjudication {
+		return this.raw.adjudication ?? {};
+	}
+
+	/** Gate de escopo do diff na adjudicação (default: ligado). */
+	get adjudicationScope(): boolean {
+		return this.adjudication.scope !== false;
+	}
+
+	/** Gate de evidência/linha na adjudicação (default: ligado). */
+	get adjudicationEvidence(): boolean {
+		return this.adjudication.evidence !== false;
+	}
+
 	get jevConcurrency(): number {
 		const value = this.raw.concurrency?.jev;
 		return value !== undefined && value > 0 ? value : DEFAULT_JEV_CONCURRENCY;
@@ -96,6 +112,11 @@ export class ProjectConfig<TId extends string = string> {
 
 	get alwaysIncludeDocs(): readonly string[] {
 		return this.raw.alwaysIncludeDocs ?? DEFAULT_ALWAYS_INCLUDE_DOCS;
+	}
+
+	/** Fatos verificados do projeto (vazio = brief sem a seção de fatos). */
+	get facts(): readonly string[] {
+		return this.raw.facts ?? [];
 	}
 
 	get exclusions(): readonly RegExp[] {

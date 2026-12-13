@@ -1192,6 +1192,8 @@ export class PreparePipeline {
 			business: summary,
 			files,
 			docs,
+			// Fatos globais: o modelo de intenção não pode contradizer o projeto.
+			facts: new ProjectConfig(config).facts,
 			context: input.context,
 		});
 		ctx.work.writeBusinessBrief(brief.trimEnd());

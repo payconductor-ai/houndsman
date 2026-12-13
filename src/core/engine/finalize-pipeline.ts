@@ -5,6 +5,11 @@
  * O contexto da run entra no construtor; sem estado ambiente.
  */
 
+import {
+	adjudicateReports,
+	adjudicationCoercions,
+	adjudicationMessage,
+} from "../adjudication";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { summarizeBusiness } from "../business-summary";
 import type { HoundsmanConfig } from "../config";
@@ -170,17 +175,34 @@ export class FinalizePipeline {
 
 		const messages: string[] = [];
 		const ingested = ctx.work.readFindings(activeIds);
-		const { pending, warnings, coerced } = ingested;
+		const { pending, warnings } = ingested;
 		messages.push(...warnings);
-		if (coerced.length > 0) {
+		// Adjudicação: antes do dedupe, descarta o achado que não se sustenta no
+		// escopo do diff ou no conteúdo atual do arquivo. O motivo vai para o
+		// manifesto (`ingestion.coerced`) — o descarte é auditável.
+		const project = new ProjectConfig(config);
+		const adjudicated = adjudicateReports(ingested.reports, {
+			scope: classification.changedScope ?? {},
+			deleted: classification.deleted,
+			readFile: ctx.files.reader(),
+			checkScope: project.adjudicationScope,
+			checkEvidence: project.adjudicationEvidence,
+		});
+		const adjudication = adjudicationMessage(adjudicated);
+		if (adjudication) messages.push(adjudication);
+		const coerced = [
+			...ingested.coerced,
+			...adjudicationCoercions(adjudicated.rejected),
+		];
+		if (ingested.coerced.length > 0) {
 			messages.push(
-				`Ingestão: ${coerced.length} ajuste(s)/descarte(s) em findings (detalhe em manifest.json).`,
+				`Ingestão: ${ingested.coerced.length} ajuste(s)/descarte(s) em findings (detalhe em manifest.json).`,
 			);
 		}
 		// Severidade é derivada (regra declarada ou classe de impacto), nunca a escolhida
 		// pelo watchdog: o mesmo código não pode sair `blocking` numa run e `attention`
 		// na seguinte. Divergências são corrigidas aqui e reportadas abaixo.
-		const anchored = anchorReports(ingested.reports, this.declaredRules());
+		const anchored = anchorReports(adjudicated.reports, this.declaredRules());
 		messages.push(...severityAnchoringMessages(anchored));
 		const reports = anchored.reports;
 		const jev = this.artifacts.candidates(config);

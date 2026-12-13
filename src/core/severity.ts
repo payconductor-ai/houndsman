@@ -2,10 +2,14 @@
  * Severidade determinística (biblioteca) — a regra manda, não a opinião do watchdog.
  *
  * Finding de regra (`basis: "rule"`) usa a severidade declarada em `Rule.severity`;
- * finding emergente (`Lógica:`/`Domínio:`) usa a tabela fixa de `impactClass`. O valor
- * emitido só prevalece quando não há como resolver (paráfrase sem casamento, relatório
- * legado sem `impactClass`) — fail-open. Toda divergência é contabilizada para o
- * finalize avisar e para o `compare` provar a estabilidade entre runs.
+ * finding emergente (`Lógica:`/`Domínio:`) usa a tabela fixa de `impactClass`. Regra
+ * sem casamento ainda tenta o caminho de impacto quando o achado traz `impactClass`.
+ * O valor emitido só prevalece quando não há como resolver (paráfrase sem casamento e
+ * sem classe válida, relatório legado) — fail-open. `blocking` fora de regra exige
+ * prova (cenário + evidência) **e** corroboração por duas passadas independentes;
+ * sem isso o achado cai para `attention` e a confiança é penalizada. Toda divergência
+ * é contabilizada para o finalize avisar e para o `compare` provar a estabilidade
+ * entre runs.
  */
 
 import { type Finding, inferBasis, type WatchdogReport } from "./report-builder";
@@ -146,7 +150,7 @@ export type SeverityAnchoring = {
 	anchored: number;
 	/** Findings emergentes com `impactClass` válido. */
 	classified: number;
-	/** Findings de regra sem casamento (severidade emitida mantida). */
+	/** Findings de regra sem casamento nem `impactClass` (severidade emitida mantida). */
 	unmatched: number;
 	diverged: SeverityDivergence[];
 };
@@ -162,33 +166,61 @@ type Resolution = {
 /** Severidade declarada pelo motor (null = manter a emitida). */
 function resolveSeverity(finding: Finding, rules: readonly Rule[]): Resolution | null {
 	if ((finding.basis ?? inferBasis(finding.rule)) !== "rule") {
-		const impact = finding.impactClass;
-		if (!isImpactClass(impact)) return null;
-		return { severity: SEVERITY_BY_IMPACT[impact], source: "impact" };
+		return impactResolution(finding);
 	}
 	const declared = resolveDeclaredSeverity(finding.rule, rules, finding.ruleId);
-	return declared
-		? {
-				severity: declared.severity,
-				source: "rule",
-				rule: declared.rule,
-				matchedBy: declared.matchedBy,
-			}
-		: null;
+	if (declared) {
+		return {
+			severity: declared.severity,
+			source: "rule",
+			rule: declared.rule,
+			matchedBy: declared.matchedBy,
+		};
+	}
+	// Regra não casada: a classe de impacto ainda resolve (o watchdog pode ter
+	// parafraseado a regra, mas a consequência descrita continua sendo a mesma).
+	return impactResolution(finding);
 }
 
+/** Severidade pela tabela de impacto (null quando a classe não é conhecida). */
+function impactResolution(finding: Finding): Resolution | null {
+	const impact = finding.impactClass;
+	if (!isImpactClass(impact)) return null;
+	return { severity: SEVERITY_BY_IMPACT[impact], source: "impact" };
+}
+
+/** Resultado do gate de prova: severidade e, se rebaixado, a confiança ajustada. */
+type ProvenOutcome = {
+	severity: Severity;
+	/** Confiança reduzida pelo rebaixamento (`undefined` = manter a do finding). */
+	confidence?: number;
+};
+
 /**
- * Gate de prova: fora de regra, `blocking` exige gatilho + evidência.
+ * Gate de prova: fora de regra, `blocking` exige gatilho + evidência **e**
+ * corroboração por uma segunda passada independente (fluxo + adversarial).
  *
- * `normalizeFinding` já aplica isso na leitura do relatório; a checagem aqui
- * cobre chamadas com findings construídos em memória (harness/testes).
+ * `normalizeFinding` aplica a parte de cenário/evidência na leitura do relatório;
+ * a checagem aqui cobre findings construídos em memória e adiciona a exigência de
+ * `corroborated`. Sem a prova completa, o achado cai para `attention` e a
+ * confiança (quando declarada) é reduzida em 20%. Finding de regra resolvida não
+ * passa por aqui — a severidade declarada é a política do projeto.
  */
-function provenSeverity(finding: Finding, resolution: Resolution): Severity {
+function provenSeverity(finding: Finding, resolution: Resolution): ProvenOutcome {
 	if (resolution.source !== "impact" || resolution.severity !== "blocking") {
-		return resolution.severity;
+		return { severity: resolution.severity };
 	}
-	const proven = Boolean(finding.scenario?.trim() && finding.evidence?.trim());
-	return proven ? "blocking" : "attention";
+	const proven =
+		Boolean(finding.scenario?.trim() && finding.evidence?.trim()) &&
+		finding.corroborated === true;
+	if (proven) return { severity: "blocking" };
+	return {
+		severity: "attention",
+		confidence:
+			typeof finding.confidence === "number"
+				? Math.round(finding.confidence * 0.8 * 100) / 100
+				: undefined,
+	};
 }
 
 /**
@@ -233,18 +265,26 @@ export function anchorReports(
 					? { ...finding, rule, ruleId: ruleId ?? finding.ruleId }
 					: finding;
 
-			const severity = provenSeverity(finding, resolution);
-			if (severity === finding.severity) return anchored;
+			const proven = provenSeverity(finding, resolution);
+			const changedConfidence =
+				proven.confidence !== undefined &&
+				proven.confidence !== finding.confidence;
+			if (proven.severity === finding.severity && !changedConfidence)
+				return anchored;
 
-			anchoring.diverged.push({
-				watchdogId: report.watchdogId,
-				file: finding.file,
-				rule: finding.rule,
-				emitted: finding.severity,
-				resolved: severity,
-				source: resolution.source,
-			});
-			return { ...anchored, severity };
+			if (proven.severity !== finding.severity) {
+				anchoring.diverged.push({
+					watchdogId: report.watchdogId,
+					file: finding.file,
+					rule: finding.rule,
+					emitted: finding.severity,
+					resolved: proven.severity,
+					source: resolution.source,
+				});
+			}
+			const next: Finding = { ...anchored, severity: proven.severity };
+			if (proven.confidence !== undefined) next.confidence = proven.confidence;
+			return next;
 		});
 		anchoring.reports.push({ ...report, findings });
 	}
@@ -286,7 +326,7 @@ export function severityAnchoringMessages(
 	}
 	if (anchoring.unmatched > 0) {
 		messages.push(
-			`Severidade: ${anchoring.unmatched} finding(s) de regra sem casamento com as regras declaradas (valor emitido mantido).`,
+			`Severidade: ${anchoring.unmatched} finding(s) de regra sem casamento com as regras declaradas e sem \`impactClass\` (valor emitido mantido).`,
 		);
 	}
 	return messages;

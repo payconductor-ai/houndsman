@@ -100,6 +100,17 @@ export const BusinessSummarySchema = z.object({
 		.max(8)
 		.default([]),
 	nonGoals: z.array(z.string().max(240)).max(8).optional(),
+	/** Trade-offs deliberados — consequência delas não é achado. */
+	decisions: z
+		.array(
+			z.object({
+				text: z.string().max(240),
+				rationale: z.string().max(240).optional(),
+				files: z.array(z.string().max(200)).max(20).optional(),
+			}),
+		)
+		.max(8)
+		.optional(),
 	openQuestions: z.array(z.string().max(300)).max(8).optional(),
 });
 export type BusinessSummaryPlan = z.infer<typeof BusinessSummarySchema>;

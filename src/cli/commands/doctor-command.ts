@@ -1,12 +1,14 @@
 /** Comando `doctor` (alias `check`) — valida config, ambiente e credenciais. */
 
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import type { AiClient } from "../../core/ai/ai-client";
 import { ArgParser } from "../../core/arg-parser";
 import type { AiProviderKind } from "../../core/config";
 import { ENV_NAMES, env } from "../../core/env";
-import { displayPath } from "../../core/paths";
+import { displayPath, PROJECT_DIR } from "../../core/paths";
 import { checkRegistry } from "../../core/registry-check";
+import { ProjectFiles } from "../../core/services/project-files";
 import { storageLocation } from "../../core/storage/paths";
 import type { CliContext, Command } from "./command";
 
@@ -36,6 +38,17 @@ function envNameFor(provider: AiProviderKind): string {
 	}
 }
 
+/** Nomes de arquivo em `.houndsman/watchdogs/` (vazio se ausente/ilegível). */
+function listWatchdogFiles(dir: string): readonly string[] {
+	try {
+		return readdirSync(dir, { withFileTypes: true })
+			.filter((entry) => entry.isFile())
+			.map((entry) => entry.name);
+	} catch {
+		return [];
+	}
+}
+
 export class DoctorCommand implements Command {
 	readonly name = "doctor";
 
@@ -46,7 +59,16 @@ export class DoctorCommand implements Command {
 		const { logger } = context;
 
 		logger.step("Validando configuração do projeto...");
-		const { problems, warnings, jevQuestions } = checkRegistry(engine.config);
+		// A camada de arquivos é opcional: sem o diretório, a checagem de drift não
+		// roda (e nunca altera o exit code — é diagnóstico).
+		const watchdogDir = new ProjectFiles(engine.root).resolve(
+			join(PROJECT_DIR, "watchdogs"),
+		);
+		const { problems, warnings, jevQuestions } = checkRegistry(engine.config, {
+			listWatchdogFiles: existsSync(watchdogDir)
+				? () => listWatchdogFiles(watchdogDir)
+				: undefined,
+		});
 
 		if (problems.length > 0) {
 			logger.error("Problemas na configuração de revisão:");

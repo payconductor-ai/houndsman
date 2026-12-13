@@ -20,6 +20,8 @@ export function businessInstructions(): string {
 			"Paridade de capacidade é prioridade: se um lado declara feature/método/evento, verifique se o outro lado o honra.",
 			"Fluxos de ciclo de vida contam: criação, renovação, cancelamento, retry, webhook e erro.",
 			"Registre o que não estiver claro em `openQuestions`; não invente.",
+			"Em `decisions`, liste trade-offs deliberados comprovados pelo diff (ex.: fire-and-forget proposital, migration gerada pelo CI, retry ausente por decisão). Sem prova no diff, não registre.",
+			"Decisão declarada não cobre bug de fluxo/contrato: se o código promete X e entrega Y, continua sendo gap.",
 			"NÃO produza achados, severidade, arquivo:linha ou recomendação de correção.",
 			"Seja específico e curto: nomes de fluxo/contrato citam símbolos e arquivos reais.",
 		],
