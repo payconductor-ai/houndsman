@@ -1012,6 +1012,24 @@ describe("harness — checklist de intenção", () => {
 		expect(chooseBusinessSummary(null, weak).accepted).toBe(true);
 	});
 
+	test("modelo degenerado (só intent) não troca o vigente", () => {
+		const degenerate = {
+			...business,
+			source: "reviewer" as const,
+			intent: "Introduzir o status Scheduled",
+			flows: [],
+			invariants: [],
+			contracts: [],
+			states: [],
+			decisions: [],
+		};
+		const kept = chooseBusinessSummary(business, degenerate);
+		expect(kept.accepted).toBe(false);
+		expect(kept.summary).toBe(business);
+		// Sem modelo vigente, o degenerado ainda é melhor que nada.
+		expect(chooseBusinessSummary(null, degenerate).accepted).toBe(true);
+	});
+
 	test("runner repete o brief para cobrir itens não verificados e une achados", async () => {
 		const staging = makeWork(["alpha"]);
 		staging.work.writeBrief("alpha", briefWithFiles("alpha", ["src/alpha/a.ts"]));

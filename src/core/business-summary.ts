@@ -257,6 +257,25 @@ export function summarizeBusiness(business: BusinessSummary): {
 	};
 }
 
+/**
+ * Modelo degenerado: só `intent`, nenhum fluxo/contrato/invariante/estado.
+ *
+ * É a assinatura de uma resposta truncada logo no começo (ou de um modelo sem
+ * nada a dizer). Nesse caso ele **não** substitui o determinístico — que ao
+ * menos lista um fluxo por domínio com arquivos e símbolos.
+ */
+export function isDegenerateBusinessSummary(
+	business: BusinessSummary | null | undefined,
+): boolean {
+	if (!business) return false;
+	return (
+		business.flows.length === 0 &&
+		business.invariants.length === 0 &&
+		business.contracts.length === 0 &&
+		business.states.length === 0
+	);
+}
+
 /** Payload compacto enviado ao modelo (nunca arquivos inteiros). */
 export function buildBusinessPromptPayload(
 	input: BusinessInput,

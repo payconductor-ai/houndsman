@@ -9,6 +9,7 @@ import {
 	type BusinessInput,
 	type BusinessSummary,
 	buildBusinessPromptPayload,
+	isDegenerateBusinessSummary,
 	parseBusinessSummary,
 } from "../../business-summary";
 import type { AiClient } from "../ai-client";
@@ -36,10 +37,13 @@ export class AiBusinessSummarizer {
 			maxOutputTokens: 3_200,
 		});
 		if (!result.ok) return null;
-		return parseBusinessSummary(
+		const summary = parseBusinessSummary(
 			{ ...result.output, source: "ai", headSha: input.headSha },
 			"ai",
 			input.headSha,
 		);
+		// Modelo só com `intent` é assinatura de resposta cortada no começo: não
+		// vale trocar o determinístico (um fluxo por domínio) por ele.
+		return isDegenerateBusinessSummary(summary) ? null : summary;
 	}
 }

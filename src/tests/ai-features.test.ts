@@ -288,6 +288,14 @@ describe("AiBusinessSummarizer", () => {
 		expect(summarizer.enabled).toBe(false);
 		expect(await summarizer.summarize(input)).toBeNull();
 	});
+
+	test("modelo só com intent (resposta cortada) → null", async () => {
+		const provider = new FakeModelProvider(() => ({
+			intent: "Introduzir o status Scheduled",
+		}));
+		const summarizer = new AiBusinessSummarizer(new AiClient({ project, provider }));
+		expect(await summarizer.summarize(input)).toBeNull();
+	});
 });
 
 describe("AiBusinessAnalyzer", () => {

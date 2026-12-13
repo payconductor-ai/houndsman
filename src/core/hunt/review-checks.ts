@@ -12,6 +12,7 @@
 
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import type { BusinessSummary } from "../business-summary";
+import { isDegenerateBusinessSummary } from "../business-summary";
 import { normalizeFindingPath, occurrenceKey, outweighs } from "../finding-identity";
 import type { Finding, WatchdogReport } from "../report-builder";
 
@@ -532,6 +533,14 @@ export function chooseBusinessSummary(
 	incoming: BusinessSummary | null | undefined,
 ): BusinessDecision {
 	if (!incoming) return { summary: existing ?? null, accepted: false };
+	// Modelo degenerado (só `intent`) não troca o vigente por menos.
+	if (
+		existing &&
+		isDegenerateBusinessSummary(incoming) &&
+		!isDegenerateBusinessSummary(existing)
+	) {
+		return { summary: existing, accepted: false };
+	}
 	if (!existing || existing.source === "deterministic") {
 		return { summary: incoming, accepted: true };
 	}
