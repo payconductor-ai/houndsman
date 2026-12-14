@@ -19,13 +19,14 @@ export const MAKI_DISALLOWED_TOOLS =
  * Complemento ao system prompt do maki.
  *
  * O prompt nativo pede para "minimizar tokens e tool calls"; numa revisão isso
- * produz leitura rasa. Aqui a prioridade é invertida: profundidade e prova
- * vencem brevidade.
+ * produz leitura rasa. Aqui a prioridade é profundidade com prova dentro do
+ * orçamento de exploração declarado no brief — sem prova, descarte o achado.
  */
 export const MAKI_REVIEW_SYSTEM_PROMPT = [
 	"Esta sessão é uma revisão de código de um watchdog do houndsman.",
-	"Profundidade vence brevidade: leia os arquivos necessários, siga chamadores",
-	"e confirme cada achado com evidência; não economize chamadas de ferramenta.",
+	"Profundidade vence brevidade: siga chamadores e confirme cada achado com",
+	"evidência dentro do orçamento de exploração declarado no brief (leituras e",
+	"buscas); sem prova no brief ou no orçamento, descarte o achado.",
 	"A resposta final é sempre o objeto JSON do contrato, sem texto fora dele.",
 ].join(" ");
 
@@ -43,6 +44,8 @@ export type MakiRunRequest = {
 	apiKey: string;
 	/** Sessão a retomar (retry compacto depois de saída inválida). */
 	resume?: string;
+	/** Teto de turnos do processo (`--max-turns` do maki). */
+	maxTurns?: number;
 	/** Timeout do processo (ms). */
 	timeoutMs: number;
 };
@@ -62,6 +65,10 @@ export type MakiRunMetrics = {
 	numTurns?: number;
 	costUsd?: number;
 	usage?: MakiUsage;
+	/** Teto de turnos aplicado à passada. */
+	maxTurns?: number;
+	/** A passada alcançou/excedeu o teto de turnos. */
+	budgetExceeded?: boolean;
 };
 
 /** Resultado de uma execução. */
@@ -106,8 +113,38 @@ export type MakiJsonOutput = {
 	};
 };
 
+/** Tipo de passada (define o orçamento de turnos). */
+export type MakiPassKind = "base" | "general" | "checklist" | "adversarial" | "resume";
+
+/** Orçamento de turnos derivado do tamanho do brief e do número de arquivos. */
+export function makiTurnBudget(
+	kind: MakiPassKind,
+	input: { briefChars?: number; files?: number } = {},
+): number {
+	const briefChars = Math.max(0, input.briefChars ?? 0);
+	const files = Math.max(0, input.files ?? 0);
+	const clamp = (value: number, min: number, max: number): number =>
+		Math.min(max, Math.max(min, Math.round(value)));
+	switch (kind) {
+		case "resume":
+			return 8;
+		case "checklist":
+			return clamp(16 + Math.ceil(files / 2), 16, 40);
+		case "adversarial":
+			return clamp(
+				30 + Math.ceil(briefChars / 3_000) + Math.ceil(files / 2),
+				30,
+				90,
+			);
+		case "general":
+			return clamp(40 + Math.ceil(briefChars / 2_500) + files * 2, 50, 200);
+		default:
+			return clamp(28 + Math.ceil(briefChars / 2_500) + files * 2, 36, 120);
+	}
+}
+
 /** Argumentos do processo (o prompt vai por stdin). */
-export function makiArgs(model: string, resume?: string): string[] {
+export function makiArgs(model: string, resume?: string, maxTurns?: number): string[] {
 	return [
 		"-p",
 		"--output-format",
@@ -118,6 +155,7 @@ export function makiArgs(model: string, resume?: string): string[] {
 		MAKI_DISALLOWED_TOOLS,
 		"--append-system-prompt",
 		MAKI_REVIEW_SYSTEM_PROMPT,
+		...(maxTurns && maxTurns > 0 ? ["--max-turns", String(maxTurns)] : []),
 		...(resume ? ["--resume", resume] : []),
 	];
 }
@@ -135,7 +173,10 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 		let timedOut = false;
 		try {
 			const proc = Bun.spawn(
-				[this.binary, ...makiArgs(request.model, request.resume)],
+				[
+					this.binary,
+					...makiArgs(request.model, request.resume, request.maxTurns),
+				],
 				{
 					cwd: request.cwd,
 					env: { ...process.env, [request.apiKeyEnv]: request.apiKey },
@@ -169,6 +210,7 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 			const durationMs = Date.now() - started;
 			const parsed = parseMakiOutput(stdout);
 			const metrics = metricsFrom(parsed, durationMs);
+			applyTurnBudget(metrics, request.maxTurns, parsed);
 
 			if (timedOut) {
 				return {
@@ -285,6 +327,25 @@ export function metricsFrom(
 				}
 			: undefined,
 	};
+}
+
+/** Registra o teto de turnos e sinaliza quando a passada o alcançou. */
+function applyTurnBudget(
+	metrics: MakiRunMetrics,
+	maxTurns: number | undefined,
+	output: MakiJsonOutput | null,
+): void {
+	if (!maxTurns || maxTurns <= 0) return;
+	metrics.maxTurns = maxTurns;
+	const subtype =
+		typeof output?.subtype === "string" ? output.subtype.toLowerCase() : "";
+	const result = typeof output?.result === "string" ? output.result.toLowerCase() : "";
+	const exceeded =
+		subtype.includes("max_turn") ||
+		subtype.includes("max-turn") ||
+		/max(?:imum)?\s*(?:turns?|turnos?)|limite de turnos|turn limit/.test(result) ||
+		(metrics.numTurns !== undefined && metrics.numTurns >= maxTurns);
+	if (exceeded) metrics.budgetExceeded = true;
 }
 
 function numberOr(value: unknown): number | undefined {

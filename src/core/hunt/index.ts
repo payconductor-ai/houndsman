@@ -57,6 +57,7 @@ export {
 } from "./maki-prompt";
 export type {
 	MakiJsonOutput,
+	MakiPassKind,
 	MakiProcessRunner,
 	MakiRunMetrics,
 	MakiRunRequest,
@@ -68,13 +69,16 @@ export {
 	MAKI_DISALLOWED_TOOLS,
 	MAKI_REVIEW_SYSTEM_PROMPT,
 	makiArgs,
+	makiTurnBudget,
 	metricsFrom,
 	parseMakiOutput,
 	SpawnMakiRunner,
 } from "./maki-runner";
 export { mapPool } from "./pool";
 export type {
+	BusinessChoiceOptions,
 	BusinessDecision,
+	BusinessScoreScope,
 	CheckCoverage,
 	CheckVerdict,
 	ReviewCheck,

@@ -502,9 +502,14 @@ export function parseBusinessSummary(
 		return null;
 	}
 
+	const parsedHead =
+		typeof obj.headSha === "string" && obj.headSha.trim().length > 0
+			? obj.headSha.trim()
+			: headSha;
+
 	return {
 		source: obj.source === "ai" || obj.source === "reviewer" ? obj.source : source,
-		headSha: typeof obj.headSha === "string" ? obj.headSha : headSha,
+		headSha: parsedHead,
 		intent,
 		flows,
 		invariants,

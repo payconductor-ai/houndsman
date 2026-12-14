@@ -183,7 +183,13 @@ export class RunArtifacts {
 	/** Modelo de intenção persistido pelo prepare/revisor; `null` quando ausente. */
 	businessSummary(): BusinessSummary | null {
 		const raw = this.json<unknown>(BUSINESS_SUMMARY_FILE);
-		return raw ? parseBusinessSummary(raw) : null;
+		return raw
+			? parseBusinessSummary(
+					raw,
+					"deterministic",
+					this.review.headSha ?? this.review.reviewedSha,
+				)
+			: null;
 	}
 
 	/** Pontos técnicos persistidos pelo `prepare`; `null` quando ausentes. */
@@ -237,9 +243,25 @@ export class RunArtifacts {
 	 * Persiste o `business-summary.json` final: o revisor `general` pode ter
 	 * reescrito o modelo no staging durante a revisão.
 	 */
-	persistBusiness(): BusinessSummary | null {
-		const raw = this.work.readBusinessSummaryRaw();
+	persistBusiness(headSha?: string): BusinessSummary | null {
+		let raw = this.work.readBusinessSummaryRaw();
 		if (raw === null) return this.businessSummary();
+		try {
+			const parsed = JSON.parse(raw) as Record<string, unknown>;
+			// O vínculo com o commit é o que permite reutilizar o intent entre
+			// variantes; um JSON sem `headSha` nunca entra no cache.
+			if (
+				headSha &&
+				typeof parsed === "object" &&
+				parsed !== null &&
+				!Array.isArray(parsed) &&
+				typeof parsed.headSha !== "string"
+			) {
+				raw = `${JSON.stringify({ ...parsed, headSha }, null, 2)}\n`;
+			}
+		} catch {
+			// JSON inválido segue para o parse tolerante abaixo.
+		}
 		this.storage.writeArtifact(this.review.id, {
 			name: BUSINESS_SUMMARY_FILE,
 			kind: "business",
@@ -254,7 +276,11 @@ export class RunArtifacts {
 			});
 		}
 		try {
-			return parseBusinessSummary(JSON.parse(raw), "reviewer");
+			return parseBusinessSummary(
+				JSON.parse(raw),
+				"reviewer",
+				headSha ?? this.review.headSha ?? this.review.reviewedSha,
+			);
 		} catch {
 			return this.businessSummary();
 		}

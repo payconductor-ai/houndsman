@@ -53,6 +53,7 @@ Flags do prepare/finalize:
   --no-ast            Desativa a análise estática (tree-sitter)
   --no-ai             Desativa as features de IA do fluxo normal
   --no-ai-briefs      Desativa só o enriquecimento de briefs por IA
+  --refresh-intent    Reconstrói o modelo de intenção (ignora o cache do commit)
   --fail-on-blocking  Exit 1 se houver bloqueantes (com --finalize)
 
 Flags de cada comando: \`houndsman help <comando>\` (ex.: \`houndsman help findings\`).
@@ -97,6 +98,7 @@ Flags:
   --no-ast             Desativa a análise estática (tree-sitter)
   --no-ai              Desativa as features de IA do fluxo normal
   --no-ai-briefs       Desativa só o enriquecimento de briefs por IA
+  --refresh-intent     Reconstrói o modelo de intenção (ignora o cache do commit)
 
 Exemplos:
   houndsman --pr 456
@@ -291,6 +293,7 @@ Flags:
   --no-retry          Não repete saída inválida
   --no-checklist      Sem a passada extra de fluxos/invariantes não verificados
   --no-second-opinion Sem a passada adversarial do revisor de fluxo
+  --refresh-intent    Reconstrói o modelo de intenção (ignora o cache do commit)
   --full              Força review completo (ignora o modo incremental)
   --force             Permite re-executar uma variante já finalizada
   --fail-on-blocking  Exit 1 se houver bloqueantes

@@ -501,17 +501,78 @@ export function mergeFindings(
 	return merged;
 }
 
-/** Pontuação de riqueza do modelo de intenção (fluxos e contratos pesam mais). */
-export function businessScore(summary: BusinessSummary | null | undefined): number {
+/** Escopo do diff usado para validar se o modelo de intenção toca a mudança. */
+export type BusinessScoreScope = readonly string[] | ReadonlySet<string>;
+
+function scopeFileSet(scope: BusinessScoreScope | undefined): Set<string> | null {
+	if (!scope) return null;
+	return new Set([...scope].map(normalizePath));
+}
+
+function dedupeText(items: readonly string[] | undefined): string[] {
+	const seen = new Set<string>();
+	const unique: string[] = [];
+	for (const item of items ?? []) {
+		const key = normalizeItem(item);
+		if (!key || seen.has(key)) continue;
+		seen.add(key);
+		unique.push(item);
+	}
+	return unique;
+}
+
+/**
+ * Pontuação de riqueza do modelo de intenção.
+ *
+ * Deduplica itens equivalentes e, quando o escopo é informado, valoriza fluxos
+ * que citam arquivos alterados e penaliza fluxos que só apontam para fora do
+ * diff — verbosidade sem vínculo com a mudança não vence o modelo existente.
+ */
+export function businessScore(
+	summary: BusinessSummary | null | undefined,
+	scope?: BusinessScoreScope,
+): number {
 	if (!summary) return 0;
-	return (
-		(summary.intent ? 1 : 0) +
-		summary.flows.length * 3 +
-		summary.invariants.length +
-		summary.contracts.length * 2 +
-		summary.states.length +
-		(summary.decisions?.length ?? 0) * 2
+	const flowNames = new Set<string>();
+	const uniqueFlows = summary.flows.filter((flow) => {
+		const key = normalizeItem(flow.name);
+		if (!key || flowNames.has(key)) return false;
+		flowNames.add(key);
+		return true;
+	});
+	const contractNames = new Set<string>();
+	const uniqueContracts = summary.contracts.filter((contract) => {
+		const key = normalizeItem(contract.name);
+		if (!key || contractNames.has(key)) return false;
+		contractNames.add(key);
+		return true;
+	});
+	const stateNames = new Set<string>();
+	const uniqueStates = summary.states.filter((state) => {
+		const key = normalizeItem(state.name);
+		if (!key || stateNames.has(key)) return false;
+		stateNames.add(key);
+		return true;
+	});
+	const uniqueDecisions = dedupeText(
+		(summary.decisions ?? []).map((decision) => decision.text),
 	);
+	let score =
+		(summary.intent ? 1 : 0) +
+		uniqueFlows.length * 3 +
+		dedupeText(summary.invariants).length +
+		uniqueContracts.length * 2 +
+		uniqueStates.length +
+		uniqueDecisions.length * 2;
+	const files = scopeFileSet(scope);
+	if (files) {
+		for (const flow of uniqueFlows) {
+			const cited = (flow.files ?? []).map(normalizePath);
+			if (cited.length === 0) continue;
+			score += cited.some((file) => files.has(file)) ? 2 : -2;
+		}
+	}
+	return Math.max(0, score);
 }
 
 /** Decisão do gate de substituição do modelo de intenção. */
@@ -519,6 +580,14 @@ export type BusinessDecision = {
 	/** Modelo que deve permanecer no staging. */
 	summary: BusinessSummary | null;
 	accepted: boolean;
+};
+
+/** Opções do gate de substituição. */
+export type BusinessChoiceOptions = {
+	/** `--refresh-intent`: aceita o modelo novo (não degenerado) mesmo se inferior. */
+	force?: boolean;
+	/** Arquivos do diff — fluxos fora do escopo perdem peso. */
+	scope?: BusinessScoreScope;
 };
 
 /**
@@ -531,6 +600,7 @@ export type BusinessDecision = {
 export function chooseBusinessSummary(
 	existing: BusinessSummary | null | undefined,
 	incoming: BusinessSummary | null | undefined,
+	options: BusinessChoiceOptions = {},
 ): BusinessDecision {
 	if (!incoming) return { summary: existing ?? null, accepted: false };
 	// Modelo degenerado (só `intent`) não troca o vigente por menos.
@@ -541,9 +611,13 @@ export function chooseBusinessSummary(
 	) {
 		return { summary: existing, accepted: false };
 	}
+	if (options.force && !isDegenerateBusinessSummary(incoming)) {
+		return { summary: incoming, accepted: true };
+	}
 	if (!existing || existing.source === "deterministic") {
 		return { summary: incoming, accepted: true };
 	}
-	const accepted = businessScore(incoming) > businessScore(existing);
+	const accepted =
+		businessScore(incoming, options.scope) > businessScore(existing, options.scope);
 	return { summary: accepted ? incoming : existing, accepted };
 }

@@ -78,6 +78,7 @@ src/
 │   ├── renderers/           # BriefRenderer, ResumeRenderer, ManifestWriter
 │   ├── compare.ts           # comparação A/B entre duas runs (funções puras), presenters
 │   ├── golden.ts            # avaliação recall/precisão contra defeitos congelados (puro)
+│   ├── run-metadata.ts      # hashes de comparabilidade (config/brief/intent/checklist)
 │   ├── config.ts            # contrato HoundsmanConfig + defineHoundsmanConfig
 │   ├── business-summary.ts  # intenção da PR (fluxos/invariantes/contratos)
 │   ├── builtins.ts          # watchdogs embutidos (general) + merge do consumidor
@@ -176,9 +177,13 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   contratos alterados que ficaram fora do diff. Sem leitura extra de git e sem IA.- **Revisão de lógica é obrigatória.** O `prepare` injeta o watchdog reservado `general` em
   **todo** ciclo, com todos os arquivos alterados; não há flag de desligar (`--no-ai` não o
   remove). Ele audita fluxo/capacidade/credencial/estado e emite `Lógica:`/`Domínio:`.
-- **Intenção antes dos briefs.** O `prepare` sempre grava `business-summary.json` +
-  `business-brief.md`. Com IA, a versão é `source: "ai"`; sem chave, o subagente (skill) ou o
-  pré-passe maki (`houndsman hunt`) grava `source: "reviewer"`; o determinístico é o fallback.
+- **Intenção antes dos briefs e congelada por commit.** O `prepare` sempre grava
+  `business-summary.json` + `business-brief.md`. Com IA, a versão é `source: "ai"`; sem chave, o
+  subagente (skill) ou o pré-passe maki (`houndsman hunt`) grava `source: "reviewer"`; o
+  determinístico é o fallback. O intent é reutilizado entre variantes/runs do mesmo
+  `(repo, branch, headSha)` (mesma config) salvo `--refresh-intent`; `businessScore` deduplica
+  itens equivalentes e penaliza fluxo fora do escopo, e o `general` não sobrescreve o intent no
+  meio da run. `headSha` é preservado na leitura/parse.
 - **Decisão só suprime com proveniência.** Cada item de `decisions` carrega `provenance`:
   `declared` (autor/descrição), `verified` (exige `evidence`) ou `inferred` (dedução do
   código). `inferred` — e `verified` sem prova, rebaixado no parse — é renderizado como
@@ -221,14 +226,23 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   `rules`; nos domínios, o runner retoma a **mesma sessão** (`--resume`) para cobrir pendências
   e **une** os findings das passadas (nunca perde achado da primeira). O `at` de um veredito
   só conta como prova se o arquivo existe na raiz e a linha cabe nele; `n/a` é veredito, não
-  cobertura. O `businessSummary` devolvido pelo `general` só substitui o vigente quando é mais
-  rico, e não é pedido quando o prepare já trouxe o modelo da IA. O `result` do maki concatena
-  todos os turnos: o parser extrai o **último** JSON válido. Cada passada extra registra custo
-  marginal (`checklist.costUsd`, `secondOpinion.costUsd`) no `hunt-report.json`.
+  cobertura. O pré-passe de intenção reutiliza o modelo do commit (salvo `--refresh-intent`) e
+  o `general` não sobrescreve o intent no meio da run. Cada passada recebe `--max-turns`
+  derivado do brief/arquivos (`budgetExceeded` no `hunt-report.json`), e as chamadas
+  estruturadas de `AiClient` usam `temperature: 0` por default (respeitando o provider). O
+  `result` do maki concatena todos os turnos: o parser extrai o **último** JSON válido. Cada
+  passada extra registra custo marginal (`checklist.costUsd`, `secondOpinion.costUsd`) no
+  `hunt-report.json`.
 - **Golden set é o instrumento de comparação.** `houndsman golden <arquivo>` avalia runs
   contra defeitos congelados (`id`/`file`/`line`/`tolerance`/`match`/`severity`) e devolve
-  recall/precisão. Contagem de findings não mede profundidade: sem golden, ajuste de prompt é
-  opinião. O arquivo é dados do consumidor; o motor só conhece o formato.
+  recall/precisão. Múltiplas runs/repetições geram resumo de repetibilidade (média ± desvio,
+  detecção por defeito, núcleo estável, churn e duplicidade). Contagem de findings não mede
+  profundidade: sem golden, ajuste de prompt é opinião. O arquivo é dados do consumidor; o
+  motor só conhece o formato.
+- **Metadados de execução tornam o A/B comparável.** O `manifest.json` grava `metadata`
+  (`coreVersion`, `configHash`, `briefsHash`, `businessHash`, `expectedHash`, `aiParamsHash`,
+  `model`). O `compare` marca as runs como não comparáveis quando commit/config/brief/modelo/
+  intent/checklist/parâmetros divergem — sem isso o delta mistura motor e variante.
 - **IA do fluxo normal é opcional e falha-aberto.** Sem `HOUNDSMAN_DEEP_SEEK_API_KEY`
   (ou com `--no-ai`), briefs/contexto/classificação/verify seguem sem rede.
 - **Saída estruturada é recuperável, o schema é tolerante.** JSON truncado/prosa em volta não

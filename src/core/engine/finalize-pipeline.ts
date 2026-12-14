@@ -362,7 +362,7 @@ export class FinalizePipeline {
 		const reports = anchored.reports;
 		const jev = this.artifacts.candidates(config);
 		const extras = this.artifacts.manifestExtras();
-		const business = this.artifacts.persistBusiness();
+		const business = this.artifacts.persistBusiness(classification.headSha);
 		const manifestBusiness: ManifestBusiness | undefined = business
 			? { source: business.source, ...summarizeBusiness(business) }
 			: extras.business;

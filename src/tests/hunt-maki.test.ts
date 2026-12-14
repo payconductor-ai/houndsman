@@ -31,6 +31,7 @@ import {
 	MAKI_DISALLOWED_TOOLS,
 	MAKI_REVIEW_SYSTEM_PROMPT,
 	makiArgs,
+	makiTurnBudget,
 	parseMakiOutput,
 	SpawnMakiRunner,
 } from "../core/hunt/maki-runner";
@@ -177,9 +178,25 @@ describe("maki — contrato de execução", () => {
 		expect(args).not.toContain("--yolo");
 		expect(args).not.toContain("--trust");
 		expect(MAKI_REVIEW_SYSTEM_PROMPT).toContain("Profundidade vence brevidade");
+		expect(MAKI_REVIEW_SYSTEM_PROMPT).toContain("orçamento de exploração");
+		expect(MAKI_REVIEW_SYSTEM_PROMPT).not.toContain("não economize");
 		for (const tool of ["bash", "write", "edit", "task", "webfetch"]) {
 			expect(MAKI_DISALLOWED_TOOLS.split(",")).toContain(tool);
 		}
+	});
+
+	test("orçamento de turnos entra nos args e cresce com brief/arquivos", () => {
+		const withTurns = makiArgs("deepseek/deepseek-v4-pro", undefined, 40);
+		expect(withTurns).toContain("--max-turns");
+		expect(withTurns[withTurns.indexOf("--max-turns") + 1]).toBe("40");
+		const small = makiTurnBudget("base", { briefChars: 1_000, files: 1 });
+		const large = makiTurnBudget("base", { briefChars: 60_000, files: 20 });
+		expect(large).toBeGreaterThan(small);
+		expect(makiTurnBudget("resume", { briefChars: 60_000, files: 20 })).toBe(8);
+		expect(makiTurnBudget("checklist", { briefChars: 1, files: 0 })).toBe(16);
+		expect(makiTurnBudget("general", { briefChars: 1_000_000, files: 500 })).toBe(
+			200,
+		);
 	});
 
 	test("prompt inclui brief e proíbe escrita", () => {
@@ -332,18 +349,56 @@ describe("HuntRunner", () => {
 			expect(report.totals.findingsPer10Reviewed).toBe(10);
 			expect(report.totals.costUsd).toBeCloseTo(0.02);
 			expect(report.totals.totalTokens).toBe(200);
+			expect(report.totals.budgetExceeded).toBe(0);
 			expect(staging.work.readFindings(["alpha", "beta"]).pending).toEqual([]);
 		} finally {
 			staging.cleanup();
 		}
 	});
 
-	test("pré-passe de intenção roda mesmo com modelo da IA no prepare e mantém o mais rico", async () => {
+	test("aplica teto de turnos por passada e registra budgetExceeded", async () => {
+		const staging = makeWork(["alpha"]);
+		try {
+			const turns: (number | undefined)[] = [];
+			const runner = new HuntRunner({
+				work: staging.work,
+				root: staging.root,
+				projectName: "Proj",
+				model: "deepseek/deepseek-v4-pro",
+				apiKeyEnv: "DEEPSEEK_API_KEY",
+				apiKey: "sk",
+				concurrency: 1,
+				timeoutMs: 10_000,
+				retries: 0,
+				runner: {
+					run: async (request) => {
+						turns.push(request.maxTurns);
+						return {
+							ok: true,
+							text: reportJson("alpha"),
+							metrics: { durationMs: 5, numTurns: 500 },
+							stderr: "",
+							exitCode: 0,
+						};
+					},
+				},
+			});
+
+			const report = await runner.run(["alpha"]);
+			expect(turns[0]).toBeGreaterThan(0);
+			expect(report.watchdogs[0].budgetExceeded).toBe(true);
+			expect(report.totals.budgetExceeded).toBe(1);
+		} finally {
+			staging.cleanup();
+		}
+	});
+
+	test("pré-passe de intenção reutiliza o modelo do commit sem --refresh-intent", async () => {
 		const staging = makeWork(["alpha"]);
 		staging.work.writeBusinessBrief("# Brief de intenção");
-		// Modelo do prepare (`source: ai`) mais rico que o devolvido pela passada.
 		staging.work.writeBusinessSummary({
 			source: "ai",
+			headSha: "abc1234",
 			intent: "Entregar split e renovação",
 			flows: [
 				{ name: "Criação", files: ["src/alpha/a.ts"] },
@@ -367,6 +422,62 @@ describe("HuntRunner", () => {
 				concurrency: 1,
 				timeoutMs: 10_000,
 				retries: 2,
+				runner: {
+					run: async (request) => {
+						if (request.prompt.includes("passo de intenção")) intentCalls++;
+						return {
+							ok: true,
+							text: reportJson("alpha"),
+							metrics: { durationMs: 5 },
+							stderr: "",
+							exitCode: 0,
+						};
+					},
+				},
+			});
+
+			const report = await runner.run(["alpha"]);
+			expect(intentCalls).toBe(0);
+			expect(report.business).toBe("ai");
+			const summary = staging.work.readBusinessSummary();
+			expect(summary?.source).toBe("ai");
+			expect(summary?.flows).toHaveLength(3);
+			expect(summary?.headSha).toBe("abc1234");
+		} finally {
+			staging.cleanup();
+		}
+	});
+
+	test("--refresh-intent reexecuta o pré-passe de um modelo de revisor", async () => {
+		const staging = makeWork(["alpha"]);
+		staging.work.writeBusinessBrief("# Brief de intenção");
+		staging.work.writeBusinessSummary({
+			source: "reviewer",
+			headSha: "abc1234",
+			intent: "Entregar split e renovação",
+			flows: [
+				{ name: "Criação", files: ["src/alpha/a.ts"] },
+				{ name: "Renovação", files: ["src/alpha/a.ts"] },
+				{ name: "Cancelamento", files: ["src/alpha/a.ts"] },
+			],
+			invariants: ["split sempre presente"],
+			contracts: [{ name: "SplitPort", sides: ["src/alpha/a.ts"] }],
+			states: [],
+			decisions: [{ text: "retry fire-and-forget por decisão" }],
+		});
+		try {
+			let intentCalls = 0;
+			const runner = new HuntRunner({
+				work: staging.work,
+				root: staging.root,
+				projectName: "Proj",
+				model: "deepseek/deepseek-v4-pro",
+				apiKeyEnv: "DEEPSEEK_API_KEY",
+				apiKey: "sk",
+				concurrency: 1,
+				timeoutMs: 10_000,
+				retries: 0,
+				refreshIntent: true,
 				runner: {
 					run: async (request) => {
 						if (request.prompt.includes("passo de intenção")) {
@@ -399,12 +510,11 @@ describe("HuntRunner", () => {
 			});
 
 			const report = await runner.run(["alpha"]);
-			// Uma única passada: inferior não repete (retries existem para falha).
 			expect(intentCalls).toBe(1);
-			expect(report.business).toBe("ai");
+			expect(report.business).toBe("reviewer");
 			const summary = staging.work.readBusinessSummary();
-			expect(summary?.source).toBe("ai");
-			expect(summary?.flows).toHaveLength(3);
+			expect(summary?.source).toBe("reviewer");
+			expect(summary?.flows).toHaveLength(1);
 		} finally {
 			staging.cleanup();
 		}
@@ -1084,6 +1194,27 @@ describe("harness — checklist de intenção", () => {
 		expect(chooseBusinessSummary(null, weak).accepted).toBe(true);
 	});
 
+	test("businessScore deduplica itens e penaliza fluxo fora do escopo", () => {
+		const duplicated = {
+			...business,
+			flows: [
+				{ name: "Criação", files: ["src/alpha/a.ts"] },
+				{ name: "criacao", files: ["src/alpha/a.ts"] },
+			],
+			invariants: ["Split sempre presente", "Split sempre presente!"],
+		};
+		const unique = {
+			...business,
+			flows: [{ name: "Criação", files: ["src/alpha/a.ts"] }],
+			invariants: ["Split sempre presente"],
+		};
+		expect(businessScore(duplicated)).toBe(businessScore(unique));
+
+		const scoped = businessScore(unique, ["src/alpha/a.ts"]);
+		const offScope = businessScore(unique, ["src/other/z.ts"]);
+		expect(scoped).toBeGreaterThan(offScope);
+	});
+
 	test("modelo degenerado (só intent) não troca o vigente", () => {
 		const degenerate = {
 			...business,
@@ -1184,7 +1315,7 @@ describe("harness — checklist de intenção", () => {
 		}
 	});
 
-	test("businessSummary do general só substitui um modelo mais fraco", async () => {
+	test("businessSummary do general não sobrescreve o intent no meio da run", async () => {
 		const staging = makeWork(["general"]);
 		staging.work.writeBrief("general", briefWithFiles("general", ["src/alpha/a.ts"]));
 		staging.work.writeBusinessSummary(business);
@@ -1221,8 +1352,15 @@ describe("harness — checklist de intenção", () => {
 							],
 							findings: [],
 							businessSummary: {
-								invariants: ["Split sempre presente"],
-								flows: [],
+								invariants: ["Split sempre presente", "Outro invariante"],
+								flows: [
+									{
+										name: "Criação de subconta",
+										files: ["src/alpha/a.ts"],
+									},
+									{ name: "Fluxo beta", files: ["src/beta/b.ts"] },
+									{ name: "Fluxo extra", files: ["src/alpha/a.ts"] },
+								],
 								contracts: [],
 								states: [],
 							},

@@ -11,6 +11,7 @@
  * nunca um fingerprint, para não acoplar a avaliação à identidade interna.
  */
 
+import { ruleIdentityKey } from "./finding-identity";
 import { normalizePath } from "./hunt/review-checks";
 import { SEVERITY_ORDER, type Severity, severityRank } from "./types";
 
@@ -69,6 +70,8 @@ export type GoldenScore = {
 	unexpected: GoldenFinding[];
 	/** Defeitos distintos cobertos (mesmo defeito = mesma âncora). */
 	issues: number;
+	/** Findings que repetem a mesma identidade (arquivo + regra) na run. */
+	duplicates: number;
 	recall: number;
 	precision: number;
 };
@@ -207,12 +210,22 @@ export function scoreGolden(
 	const anchors = new Set(
 		findings.map((finding) => `${normalizePath(finding.file)}:${finding.line ?? 0}`),
 	);
+	const occurrenceKeys = new Set(
+		findings.map(
+			(finding) =>
+				`${normalizePath(finding.file)}|${
+					ruleIdentityKey(finding.rule) ||
+					finding.rule.replace(/\s+/g, " ").trim().toLowerCase()
+				}`,
+		),
+	);
 	return {
 		total: set.expected.length,
 		matched,
 		missed,
 		unexpected,
 		issues: anchors.size,
+		duplicates: findings.length - occurrenceKeys.size,
 		recall: set.expected.length === 0 ? 0 : matched.length / set.expected.length,
 		precision: findings.length === 0 ? 0 : matched.length / findings.length,
 	};
@@ -237,6 +250,87 @@ export type GoldenRunScore = {
 	findings: number;
 	score: GoldenScore;
 };
+
+/** Média e desvio-padrão populacional de uma amostra. */
+export type GoldenStat = { mean: number; stdDev: number };
+
+/** Detecção de um defeito congelado entre as repetições avaliadas. */
+export type GoldenExpectationStat = {
+	id: string;
+	file: string;
+	line?: number;
+	detected: number;
+	total: number;
+	rate: number;
+};
+
+/** Resumo de repetibilidade entre runs (mesma variante/config). */
+export type GoldenSummary = {
+	runs: number;
+	recall: GoldenStat;
+	precision: GoldenStat;
+	findings: GoldenStat;
+	duplicateRate: GoldenStat;
+	expectations: GoldenExpectationStat[];
+	/** Defeitos encontrados em todas as repetições. */
+	stableCore: string[];
+	/** Defeitos encontrados em algumas repetições (instabilidade). */
+	churn: string[];
+	/** Defeitos nunca encontrados. */
+	neverDetected: string[];
+};
+
+function statOf(values: readonly number[]): GoldenStat {
+	if (values.length === 0) return { mean: 0, stdDev: 0 };
+	const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+	const variance =
+		values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+	return { mean, stdDev: Math.sqrt(variance) };
+}
+
+/**
+ * Agrega múltiplas runs do mesmo golden (repetições/variantes): média ± desvio,
+ * detecção por defeito, núcleo estável, churn e duplicidade.
+ */
+export function summarizeGoldenRuns(
+	set: GoldenSet,
+	runs: readonly GoldenRunScore[],
+): GoldenSummary {
+	const expectations: GoldenExpectationStat[] = set.expected.map((expectation) => {
+		const detected = runs.filter((run) =>
+			run.score.matched.some((match) => match.expectation.id === expectation.id),
+		).length;
+		return {
+			id: expectation.id,
+			file: expectation.file,
+			line: expectation.line,
+			detected,
+			total: runs.length,
+			rate: runs.length === 0 ? 0 : detected / runs.length,
+		};
+	});
+	return {
+		runs: runs.length,
+		recall: statOf(runs.map((run) => run.score.recall)),
+		precision: statOf(runs.map((run) => run.score.precision)),
+		findings: statOf(runs.map((run) => run.findings)),
+		duplicateRate: statOf(
+			runs.map((run) =>
+				run.findings === 0 ? 0 : (run.score.duplicates ?? 0) / run.findings,
+			),
+		),
+		expectations,
+		stableCore: expectations
+			.filter((item) => runs.length > 0 && item.detected === runs.length)
+			.map((item) => item.id),
+		churn: expectations
+			.filter((item) => item.detected > 0 && item.detected < runs.length)
+			.map((item) => item.id),
+		neverDetected: expectations
+			.filter((item) => item.detected === 0)
+			.map((item) => item.id),
+	};
+}
 
 /** `true` quando o commit avaliado é o congelado no golden (compara 7 chars). */
 export function commitMatches(
@@ -265,6 +359,9 @@ export function renderGoldenReport(
 ): string {
 	const title = set.title ? ` — \`${set.title}\`` : "";
 	const drifted = runs.filter((run) => run.commitMismatch);
+	const summary = summarizeGoldenRuns(set, runs);
+	const ids = (items: readonly string[]): string =>
+		items.length === 0 ? "_Nenhum._" : items.map((id) => `\`${id}\``).join(", ");
 	const lines = [
 		`# Golden set${title}`,
 		"",
@@ -292,16 +389,38 @@ export function renderGoldenReport(
 		"> reportou corresponde a um defeito congelado. O resto pode ser achado legítimo",
 		"> ainda não triado — confirme antes de tratar como ruído.",
 		"",
-		"| Run | Escopo | Findings | Problemas | Recall | Precisão | Faltaram |",
-		"| --- | --- | --- | --- | --- | --- | --- |",
+		"| Run | Escopo | Findings | Problemas | Recall | Precisão | Faltaram | Duplicados |",
+		"| --- | --- | --- | --- | --- | --- | --- | --- |",
 		...runs.map(
 			(run) =>
 				`| \`${run.slug}\` | ${run.scope} | ${run.findings} | ${run.score.issues} | ` +
 				`${percent(run.score.recall)} (${run.score.matched.length}/${run.score.total}) | ` +
-				`${percent(run.score.precision)} | ${run.score.missed.length} |`,
+				`${percent(run.score.precision)} | ${run.score.missed.length} | ${run.score.duplicates ?? 0} |`,
 		),
 		"",
 	];
+
+	if (runs.length > 0) {
+		lines.push(
+			`## Repetibilidade (${summary.runs} run(s))`,
+			"",
+			`- **Recall:** ${percent(summary.recall.mean)} ± ${percent(summary.recall.stdDev)}`,
+			`- **Precisão:** ${percent(summary.precision.mean)} ± ${percent(summary.precision.stdDev)}`,
+			`- **Findings/run:** ${summary.findings.mean.toFixed(2)} ± ${summary.findings.stdDev.toFixed(2)}`,
+			`- **Duplicidade:** ${percent(summary.duplicateRate.mean)}`,
+			`- **Núcleo estável (em todas as repetições):** ${ids(summary.stableCore)}`,
+			`- **Churn (em algumas repetições):** ${ids(summary.churn)}`,
+			`- **Nunca detectados:** ${ids(summary.neverDetected)}`,
+			"",
+			"| Defeito | Detecção |",
+			"| --- | --- |",
+			...summary.expectations.map(
+				(item) =>
+					`| \`${item.id}\` | ${item.detected}/${item.total} (${percent(item.rate)}) |`,
+			),
+			"",
+		);
+	}
 
 	for (const run of runs) {
 		const missed = run.score.missed;
@@ -325,10 +444,10 @@ export function renderGoldenReport(
 			}),
 			"",
 		);
-		const unexpected = run.score.unexpected.slice(0, 10);
+		const unexpected = run.score.unexpected;
 		if (unexpected.length > 0) {
 			lines.push(
-				`**Fora do golden (${run.score.unexpected.length}):**`,
+				`**Fora do golden (${unexpected.length}):**`,
 				...unexpected.map((finding) => {
 					const line = finding.line !== undefined ? `:${finding.line}` : "";
 					return `- **${finding.severity}** · \`${finding.file}${line}\` — ${finding.message.slice(0, 140)}`;
@@ -342,5 +461,9 @@ export function renderGoldenReport(
 
 /** JSON estável da avaliação (automação/CI). */
 export function goldenToJson(set: GoldenSet, runs: readonly GoldenRunScore[]): string {
-	return `${JSON.stringify({ set, runs }, null, 2)}\n`;
+	return `${JSON.stringify(
+		{ set, summary: summarizeGoldenRuns(set, runs), runs },
+		null,
+		2,
+	)}\n`;
 }

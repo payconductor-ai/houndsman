@@ -8,6 +8,7 @@
 import type { ZodType } from "zod";
 import type { AiProviderOptions } from "../config";
 import type { ProjectConfig } from "../project-config";
+import { DEFAULT_STRUCTURED_TEMPERATURE } from "../run-metadata";
 import { AiConfigurationError, errorDetail, errorMessage } from "./errors";
 import { ModelFactory } from "./model-factory";
 import { LEAN_PROVIDER_OPTIONS } from "./provider-capabilities";
@@ -112,6 +113,9 @@ export class AiClient {
 			feature,
 			{
 				...request,
+				// Saída estruturada é determinística por default: o provider ainda
+				// decide se envia `temperature` (thinking mode a descarta).
+				temperature: request.temperature ?? DEFAULT_STRUCTURED_TEMPERATURE,
 				outputSchema: request.outputSchema,
 				providerOptions:
 					request.providerOptions ??

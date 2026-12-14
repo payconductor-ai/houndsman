@@ -219,6 +219,7 @@ export class HuntCommand implements Command {
 				secondOpinion: parser.has("--no-second-opinion")
 					? false
 					: project.huntSecondOpinion,
+				refreshIntent: options.refreshIntent,
 				runner: new SpawnMakiRunner(binary.path),
 				onEvent: (event) => this.logEvent(board, event, context.logger),
 			});
@@ -278,6 +279,12 @@ export class HuntCommand implements Command {
 									`${watchdog.watchdogId} (itens ${watchdog.checks?.missing ?? 0}, regras ${watchdog.rules?.missing ?? 0})`,
 							)
 							.join(", "),
+				);
+			}
+			if (report.totals.budgetExceeded > 0) {
+				context.logger.warn(
+					`${report.totals.budgetExceeded} watchdog(s) atingiram o teto de turnos ` +
+						"(detalhe em `hunt-report.json`).",
 				);
 			}
 			const businessReview = report.watchdogs.find(

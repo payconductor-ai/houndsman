@@ -40,8 +40,11 @@ trocar profundidade por velocidade:
 - se a primeira resposta não cobrir o checklist, o harness **retoma a sessão** (`--resume`) e
   pede só os vereditos pendentes; os achados das passadas são **unidos** (dedupe por
   arquivo+linha+regra, maior severidade vence);
-- o prompt do `general` só pede o `businessSummary` quando o prepare **não** trouxe um modelo
-  da IA (gerar um resumo que seria rejeitado custava atenção do revisor);
+- o modelo de intenção é congelado por `(repo, branch, headSha)` e reutilizado entre
+  variantes/runs (salvo `--refresh-intent`); o `general` não sobrescreve o intent no meio da
+  run — os briefs/checklist já derivaram do vigente;
+- cada passada recebe `--max-turns` derivado do brief/arquivos e `hunt-report.json` registra
+  `budgetExceeded`;
 - o orçamento de exploração cresce com o tamanho do domínio (piso 6/10, teto 14/24 leituras);
 - a saída do maki concatena **todas** as mensagens do agente; o parser procura o último JSON
   válido (bloco cercado ou objeto balanceado), não o primeiro `{`;
@@ -62,7 +65,9 @@ você já confirmou no código (âncora), usada para dar nota a uma execução:
 - **recall** = quantos defeitos congelados a run encontrou;
 - **precisão** = quanto do que a run reportou cai num defeito congelado (o resto pode ser achado
   legítimo ainda não triado — o relatório avisa);
-- **faltaram / fora do golden** = onde melhorar o brief/harness e o que ainda falta triar.
+- **faltaram / fora do golden** = onde melhorar o brief/harness e o que ainda falta triar;
+- múltiplas runs/repetições geram resumo de repetibilidade: média ± desvio de recall/precisão,
+  detecção por defeito, núcleo estável (presente em todas), churn e duplicidade.
 
 ```bash
 houndsman golden .houndsman/golden/<pr>.json              # todas as variantes da branch
@@ -354,6 +359,8 @@ houndsman compare --list --branch <head>         # ver as runs e contagens
   `findings` e `verify`; use o mesmo rótulo em todas as etapas.
 - Repetir a **mesma** variante: `--full` re-revisa o commit; para um teste realmente
   limpo, use um rótulo novo.
+- `compare` avisa quando commit/config/brief/modelo/intent/checklist divergem (runs não
+  comparáveis, a partir de `manifest.json#metadata`);
 - `compare` grava `compare-<a>--<b>.md|.json` na run B (aparece nos artefatos da UI) e
   mostra achados novos/sumidos, mudança de severidade, cobertura, tempo e tokens.
 - Sem rótulo, a run principal continua sendo a da branch (o `compare` assume A = principal

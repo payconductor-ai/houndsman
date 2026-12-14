@@ -170,13 +170,13 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
 - **Checklist de intenção e regras no harness.** Cada fluxo/invariante do brief vira item de
   `checks` e cada **regra numerada** vira item de `rules` (`{ id, verdict }`); se faltar
   verificação, o watchdog **retoma a sessão** (`--resume`) e pede só os pendentes, com os
-  findings unidos (dedupe por arquivo+linha+regra, maior severidade vence). O
-  `businessSummary` que o `general` devolve só substitui o modelo vigente quando tem
-  pontuação maior — sem isso ele já trocou um modelo da IA (5 fluxos) por um resumo de 4
-  invariantes. O pré-passe de intenção roda **mesmo** quando o prepare já trouxe um modelo da
-  IA: o modelo do prepare sai de um payload resumido e veio mais pobre que o da rodada anterior
-  (8 fluxos/4 decisões × 10/8), então a passada extra existe para competir por riqueza — e
-  inferior não repete (retry é para falha). `--no-checklist`/`hunt.checklist: false` desliga.
+  findings unidos (dedupe por arquivo+linha+regra, maior severidade vence). O pré-passe de
+  intenção reutiliza o modelo congelado do commit (`(repo, branch, headSha)` + mesma config)
+  entre variantes/runs; `--refresh-intent` reconstrói e o `general` não sobrescreve o intent no
+  meio da run (os briefs/checklist já derivaram do vigente). Cada passada recebe `--max-turns`
+  derivado do tamanho do brief/arquivos e o `hunt-report.json` registra `budgetExceeded`; as
+  chamadas estruturadas de `AiClient` usam `temperature: 0` por default. `--no-checklist`/
+  `hunt.checklist: false` desliga.
 - **Segunda opinião do `general`.** Uma passada adversarial (credencial/estado compartilhado,
   capacidade anunciada, identificador persistido, idempotência/transição, contrato entre
   lados) também retomada na mesma sessão. O custo marginal de cada passada extra aparece em
@@ -186,7 +186,8 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
   o parser extrai o **último** JSON válido (fence ou objeto balanceado). Se a saída ainda
   não for parseável, o retry retoma a sessão (`--resume`) com o schema e não repete a
   exploração. O system prompt do harness inverte a preferência nativa do maki por
-  “minimizar tool calls”: profundidade vence brevidade.
+  “minimizar tool calls”: profundidade com prova dentro do orçamento de exploração do brief;
+  cada passada recebe `--max-turns` derivado do brief/arquivos.
 - **Saída estruturada recuperável.** O AI SDK descarta a resposta inteira quando o JSON vem
   truncado (teto de tokens) ou cercado de prosa. O provider recupera: extrai o JSON do texto,
   fecha strings/estruturas abertas e, se o corte caiu no meio de uma chave/literal, recua até
@@ -225,7 +226,11 @@ houndsman compare --branch <head> --a baseline --b otimizado
   `--list` mostra as runs da branch com contagem por severidade. O relatório
   `compare-<a>--<b>.md|.json` fica nos artefatos da run B.
 - O relatório compara **achados presentes**, severidade, cobertura, duração e tokens — não
-  elege vencedor; confirme cada achado novo no código.
+  elege vencedor; confirme cada achado novo no código. O `manifest.json` grava `metadata`
+  (`coreVersion`, `configHash`, `briefsHash`, `businessHash`, `expectedHash`, `aiParamsHash`,
+  `model`) e o `compare` avisa quando commit/config/brief/modelo/intent/checklist divergem
+  (runs não comparáveis). `golden` com múltiplas runs resume média ± desvio, núcleo estável,
+  churn e duplicidade.
 - Tokens/custo aparecem quando medidos: `hunt-report.json` (harness maki) ou `ai-usage.json`
   (IA do prepare). No modo skill, o consumo dos subagentes não passa pelo CLI.
 - Repetir a mesma variante reusa a run, mas **`--full` numa run já finalizada é recusado**:
@@ -409,10 +414,11 @@ motor e o `doctor` avisa.
 Flags do prepare/finalize: `--base <branch>` (default `main`) · `--head <ref>` (default `HEAD`) ·
 `--branch <nome>` · `--variant <label>` · `--pr <n>` · `--worktree <path>` · `--config <path>` ·
 `--clean` · `--full` · `--no-jev` · `--no-ast` · `--no-ai` · `--no-ai-briefs` ·
-`--fail-on-blocking` · `--print`.
+`--refresh-intent` · `--fail-on-blocking` · `--print`.
 
 Globais: `--json` · `--version` · `--help`.
-`hunt`: `--allow-partial` · `--no-context` · `--hunt-model` · `--hunt-concurrency` · `--hunt-timeout`.
+`hunt`: `--allow-partial` · `--no-context` · `--hunt-model` · `--hunt-concurrency` ·
+`--hunt-timeout` · `--no-checklist` · `--no-second-opinion` · `--refresh-intent`.
 `server`: `--editor <auto|vscode|jetbrains|none>`.
 
 > Flag desconhecida no prepare/finalize: exit 1, sem rodar a revisão — um typo não consome IA

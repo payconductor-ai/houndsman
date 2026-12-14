@@ -6,14 +6,17 @@
  * findings apontam para o staging da review.
  */
 
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AiUsage } from "../ai/types";
-import type { BusinessSummary } from "../business-summary";
+import { type BusinessSummary, parseBusinessSummary } from "../business-summary";
 import { Classification } from "../domain/classification";
 import type { ClassificationResult } from "../file-classifier";
 import type { JevCandidatesFile } from "../jev";
-import { OUTPUT_FORMAT_PATH } from "../paths";
+import { BUSINESS_SUMMARY_FILE, OUTPUT_FORMAT_PATH } from "../paths";
 import type { ProjectConfig } from "../project-config";
 import type { FindingCoercion, MergedFinding } from "../report-builder";
+import { buildRunMetadata, type RunMetadata } from "../run-metadata";
 import { systemClock } from "../services/clock";
 import type { ReviewRecord, StorageProvider } from "../storage/types";
 import type { ReviewWorkArea } from "../storage/work-area";
@@ -189,12 +192,20 @@ export class ManifestWriter {
 		});
 
 		const summary = this.work.readContextSummary();
+		const metadata = buildRunMetadata({
+			config: this.project.raw,
+			briefs: this.readBriefs(),
+			business: this.currentBusiness(),
+			model: this.currentModel(ai),
+			previous: this.previousMetadata(),
+		});
 		const manifest = {
 			branch: this.review.branch,
 			slug: this.review.slug,
 			base: this.options.base,
 			head: this.options.head,
 			headSha: classification.headSha,
+			metadata,
 			generatedAt: systemClock(),
 			outputFormat: OUTPUT_FORMAT_PATH,
 			budget: { maxFilesPerBrief, filesOverBudget },
@@ -247,6 +258,71 @@ export class ManifestWriter {
 			kind: "manifest",
 			content: `${JSON.stringify(manifest, null, 2)}\n`,
 		});
+	}
+
+	/** Briefs do staging (id → conteúdo) para o hash do prompt entregue. */
+	private readBriefs(): Record<string, string> | undefined {
+		try {
+			const names = readdirSync(this.work.briefsDir)
+				.filter((name) => name.endsWith(".md"))
+				.sort();
+			if (names.length === 0) return undefined;
+			const briefs: Record<string, string> = {};
+			for (const name of names) {
+				briefs[name.slice(0, -3)] = readFileSync(
+					join(this.work.briefsDir, name),
+					"utf8",
+				);
+			}
+			return briefs;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** Modelo de intenção vigente (staging ou artefato persistido). */
+	private currentBusiness(): BusinessSummary | null {
+		const staged = this.work.readBusinessSummary();
+		if (staged) return staged;
+		const artifact = this.storage.readArtifact(this.review.id, BUSINESS_SUMMARY_FILE);
+		if (!artifact) return null;
+		try {
+			return parseBusinessSummary(
+				JSON.parse(artifact.content),
+				"deterministic",
+				this.review.headSha ?? this.review.reviewedSha,
+			);
+		} catch {
+			return null;
+		}
+	}
+
+	/** Modelo efetivo da revisão (hunt local quando presente, senão IA do prepare). */
+	private currentModel(ai?: ManifestAi): string | undefined {
+		const artifact = this.storage.readArtifact(this.review.id, "hunt-report.json");
+		if (artifact) {
+			try {
+				const parsed = JSON.parse(artifact.content) as { model?: unknown };
+				if (typeof parsed.model === "string" && parsed.model.trim()) {
+					return parsed.model;
+				}
+			} catch {
+				// Metadado de diagnóstico: fallback para o modelo da IA.
+			}
+		}
+		return ai?.model;
+	}
+
+	/** Metadados do manifesto anterior (prepare preserva no finalize). */
+	private previousMetadata(): RunMetadata | null {
+		const artifact = this.storage.readArtifact(this.review.id, "manifest.json");
+		if (!artifact) return null;
+		try {
+			const parsed = JSON.parse(artifact.content) as { metadata?: RunMetadata };
+			return parsed.metadata ?? null;
+		} catch {
+			return null;
+		}
 	}
 
 	/** Recortes de arquivos gravados no manifesto anterior (prepare). */

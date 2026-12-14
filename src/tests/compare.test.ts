@@ -318,6 +318,87 @@ describe("buildComparison", () => {
 		expect(markdown).toContain("**Commits:** `d8794f9`");
 		expect(markdown).not.toContain("commits diferentes");
 	});
+
+	test("destaca runs não comparáveis quando metadados divergem", () => {
+		const metadata = {
+			version: 1 as const,
+			coreVersion: "0.25.0",
+			configHash: "cfg-a",
+			briefsHash: "briefs-a",
+			businessHash: "intent-a",
+			expectedHash: "expected-a",
+			aiParamsHash: "params-a",
+			model: "deepseek/flash",
+		};
+		const left: ReviewSnapshot = { ...snapshot("A", []), metadata };
+		const right: ReviewSnapshot = {
+			...snapshot("B", []),
+			metadata: {
+				...metadata,
+				coreVersion: "0.26.0",
+				configHash: "cfg-b",
+				briefsHash: "briefs-b",
+				businessHash: "intent-b",
+				expectedHash: "expected-b",
+				aiParamsHash: "params-b",
+			},
+		};
+		const comparison = buildComparison(left, right);
+		expect(comparison.incomparabilities.map((item) => item.field)).toEqual(
+			expect.arrayContaining([
+				"core",
+				"config",
+				"briefs",
+				"intent",
+				"checklist",
+				"params",
+			]),
+		);
+		const markdown = renderComparison(comparison);
+		expect(markdown).toContain("Runs não comparáveis");
+		expect(markdown).toContain("config/regras");
+	});
+
+	test("mudança de severidade em par provável aparece na lista", () => {
+		const message =
+			"o acumulador ignora o status failed do provider antigo e perde a cobrança no fechamento";
+		const left = snapshot("A", [
+			finding("fa", {
+				rule: "Lógica: falha não acumulada",
+				file: "src/a.ts",
+				severity: "attention",
+				message,
+			}),
+		]);
+		const right = snapshot("B", [
+			finding("fb", {
+				rule: "Domínio: status failed descartado",
+				file: "src/a.ts",
+				line: 300,
+				severity: "blocking",
+				message,
+			}),
+		]);
+		const comparison = buildComparison(left, right);
+		expect(comparison.probable[0]?.reason).toBe("text");
+		expect(comparison.severityChanged).toHaveLength(1);
+		expect(renderComparison(comparison)).toContain("## Severidade mudou (1)");
+	});
+
+	test("listas do markdown não são truncadas", () => {
+		const findings = Array.from({ length: 25 }, (_, index) =>
+			finding(`f${index}`, {
+				file: `src/f${index}.ts`,
+				line: index + 1,
+				message: `achado ${index}`,
+			}),
+		);
+		const markdown = renderComparison(
+			buildComparison(snapshot("A", []), snapshot("B", findings)),
+		);
+		expect(markdown).toContain("achado 24");
+		expect(markdown).not.toContain("achado(s)");
+	});
 });
 
 describe("--variant", () => {

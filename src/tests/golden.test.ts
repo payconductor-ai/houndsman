@@ -10,11 +10,13 @@ import { describe, expect, test } from "bun:test";
 import {
 	commitMatches,
 	type GoldenFinding,
+	type GoldenRunScore,
 	type GoldenSet,
 	goldenToJson,
 	parseGoldenSet,
 	renderGoldenReport,
 	scoreGolden,
+	summarizeGoldenRuns,
 } from "../core/golden";
 
 function finding(over: Partial<GoldenFinding> = {}): GoldenFinding {
@@ -136,6 +138,66 @@ describe("golden — score", () => {
 		const score = scoreGolden(set, []);
 		expect(score.recall).toBe(0);
 		expect(score.precision).toBe(0);
+	});
+
+	test("conta duplicidade pela identidade arquivo + regra", () => {
+		const score = scoreGolden(set, [
+			finding({ file: "src/z.ts", line: 1, rule: "Evitar any" }),
+			finding({ file: "src/z.ts", line: 2, rule: "Evitar   any." }),
+			finding({ file: "src/z.ts", line: 3, rule: "Outra regra" }),
+		]);
+		expect(score.duplicates).toBe(1);
+	});
+});
+
+describe("golden — repetibilidade", () => {
+	test("resume múltiplas runs: núcleo estável, churn e detecção por defeito", () => {
+		const runs: GoldenRunScore[] = [
+			{
+				slug: "r1",
+				label: "v1",
+				scope: "branch",
+				findings: 2,
+				score: scoreGolden(set, [
+					finding({ file: "src/a.ts", line: 116, message: "sellerApiKey" }),
+					finding({ file: "src/b.ts", line: 706 }),
+				]),
+			},
+			{
+				slug: "r2",
+				label: "v1",
+				scope: "branch",
+				findings: 1,
+				score: scoreGolden(set, [
+					finding({ file: "src/a.ts", line: 116, message: "sellerApiKey" }),
+				]),
+			},
+		];
+		const summary = summarizeGoldenRuns(set, runs);
+		expect(summary.runs).toBe(2);
+		expect(summary.recall.mean).toBeCloseTo(0.75);
+		expect(summary.recall.stdDev).toBeCloseTo(0.25);
+		expect(summary.stableCore).toEqual(["seller-key"]);
+		expect(summary.churn).toEqual(["split"]);
+		expect(summary.neverDetected).toEqual([]);
+		expect(summary.expectations.find((item) => item.id === "split")).toMatchObject({
+			detected: 1,
+			total: 2,
+			rate: 0.5,
+		});
+
+		const markdown = renderGoldenReport(set, runs);
+		expect(markdown).toContain("## Repetibilidade (2 run(s))");
+		expect(markdown).toContain(
+			"**Núcleo estável (em todas as repetições):** `seller-key`",
+		);
+		expect(markdown).toContain("**Churn (em algumas repetições):** `split`");
+		expect(markdown).toContain("| `split` | 1/2 (50%) |");
+
+		const json = JSON.parse(goldenToJson(set, runs)) as {
+			summary: { stableCore: string[] };
+		};
+		expect(json.summary.stableCore).toEqual(["seller-key"]);
 	});
 });
 

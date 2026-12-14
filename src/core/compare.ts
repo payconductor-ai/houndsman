@@ -14,6 +14,7 @@ import {
 	ruleIdentityKey,
 	textTokens,
 } from "./finding-identity";
+import { type RunDivergence, type RunMetadata, runDivergences } from "./run-metadata";
 import { SEVERITY_ORDER, type Severity } from "./types";
 
 /** Finding normalizado para a comparação. */
@@ -52,6 +53,8 @@ export type ReviewSnapshot = {
 	variant?: string;
 	headSha?: string;
 	model?: string;
+	/** Hashes de comparabilidade gravados no `manifest.json`. */
+	metadata?: RunMetadata;
 	/** Achados presentes no último relatório. */
 	findings: readonly ComparisonFinding[];
 	bySeverity: Record<Severity, number>;
@@ -96,6 +99,8 @@ export type ReviewComparison = {
 	/** Provável mesmo defeito (trecho ancorado com texto compatível, ou texto sobreposto). */
 	probable: readonly ComparisonMatch[];
 	severityChanged: readonly { a: ComparisonFinding; b: ComparisonFinding }[];
+	/** Divergências de commit/config/prompt/modelo/intent que pedem cautela. */
+	incomparabilities: readonly RunDivergence[];
 };
 
 /**
@@ -165,11 +170,11 @@ export function buildComparison(a: ReviewSnapshot, b: ReviewSnapshot): ReviewCom
 		pool.splice(pool.indexOf(match.b), 1);
 		if (match.reason === "rule") {
 			common.push({ a: finding, b: match.b, reason: "rule" });
-			if (finding.severity !== match.b.severity) {
-				severityChanged.push({ a: finding, b: match.b });
-			}
 		} else {
 			probable.push({ a: finding, b: match.b, reason: match.reason });
+		}
+		if (finding.severity !== match.b.severity) {
+			severityChanged.push({ a: finding, b: match.b });
 		}
 	}
 
@@ -205,6 +210,7 @@ export function buildComparison(a: ReviewSnapshot, b: ReviewSnapshot): ReviewCom
 					SEVERITY_ORDER.indexOf(y.a.severity) ||
 				x.a.file.localeCompare(y.a.file),
 		),
+		incomparabilities: runDivergences(a, b),
 	};
 }
 
@@ -338,19 +344,15 @@ function metricRow(label: string, a: string, b: string, delta = "—"): string {
 	return `| ${label} | ${a} | ${b} | ${delta} |`;
 }
 
-/** Lista compacta de um conjunto de achados. */
+/** Lista compacta de um conjunto de achados (sem truncar: o JSON é o artefato). */
 function findingList(title: string, findings: readonly ComparisonFinding[]): string[] {
 	if (findings.length === 0) return [`## ${title}`, "", "_Nenhum._", ""];
-	const shown = findings.slice(0, 20);
 	const lines = [`## ${title} (${findings.length})`, ""];
-	for (const finding of shown) {
+	for (const finding of findings) {
 		const line = finding.line !== undefined ? `:${finding.line}` : "";
 		lines.push(
 			`- **${finding.severity}** · \`${finding.file}${line}\` — ${finding.message}`,
 		);
-	}
-	if (findings.length > shown.length) {
-		lines.push(`- … +${findings.length - shown.length} achado(s)`);
 	}
 	lines.push("");
 	return lines;
@@ -379,7 +381,7 @@ function matchSummary(comparison: ReviewComparison): string[] {
 function probableList(matches: readonly ComparisonMatch[]): string[] {
 	if (matches.length === 0) return [];
 	const lines = [`## Prováveis — mesmo defeito? (${matches.length})`, ""];
-	for (const match of matches.slice(0, 20)) {
+	for (const match of matches) {
 		const lineA = match.a.line !== undefined ? `:${match.a.line}` : "";
 		const lineB = match.b.line !== undefined ? `:${match.b.line}` : "";
 		const reason = match.reason === "anchor" ? "mesmo trecho" : "texto parecido";
@@ -387,7 +389,6 @@ function probableList(matches: readonly ComparisonMatch[]): string[] {
 			`- \`${match.a.file}${lineA}\` (${match.a.rule}) ↔ \`${match.b.file}${lineB}\` (${match.b.rule}) — ${reason}`,
 		);
 	}
-	if (matches.length > 20) lines.push(`- … +${matches.length - 20} par(es)`);
 	lines.push("");
 	return lines;
 }
@@ -413,18 +414,32 @@ export function renderComparison(comparison: ReviewComparison): string {
 	// efeito da variante quando parte dele é da base.
 	const shaText =
 		shaA && shaB && shaA !== shaB
-			? `**Commits:** A \`${shaA}\` · B \`${shaB}\` — ⚠️ commits diferentes: parte do delta pode vir da base, não da revisão.`
+			? `**Commits:** A \`${shaA}\` · B \`${shaB}\` — ⚠️ commits diferentes: runs não comparáveis; parte do delta pode vir da base, não da revisão.`
 			: (shaA ?? shaB)
 				? `**Commits:** \`${shaA ?? shaB}\``
 				: undefined;
+	const nonCommitDivergences = comparison.incomparabilities.filter(
+		(item) => item.field !== "commit",
+	);
 	const lines = [
 		`# Comparação A/B — \`${comparison.branch}\``,
 		"",
 		`**A:** ${labelOf(a)} · **B:** ${labelOf(b)}`,
 		...(shaText ? [shaText] : []),
+		...(nonCommitDivergences.length > 0
+			? [
+					`⚠️ **Runs não comparáveis:** ${nonCommitDivergences
+						.map((item) => item.label)
+						.join(
+							", ",
+						)} divergente(s) — o delta pode vir do motor/config/modelo, não da variante.`,
+				]
+			: []),
 		"",
 		"> Compara o que apareceu/sumiu entre as execuções. Não é veredito: confirme",
 		"> cada achado novo no código antes de considerá-lo ganho ou perda.",
+		"> `Achados / 10 revisados`, checklist e `businessScore` são diagnóstico de",
+		"> processo, não nota de qualidade.",
 		"",
 		"## Métricas",
 		"",
@@ -523,7 +538,7 @@ export function renderComparison(comparison: ReviewComparison): string {
 	];
 	if (comparison.severityChanged.length > 0) {
 		lines.push(`## Severidade mudou (${comparison.severityChanged.length})`, "");
-		for (const item of comparison.severityChanged.slice(0, 20)) {
+		for (const item of comparison.severityChanged) {
 			lines.push(
 				`- \`${item.a.file}\` — ${item.a.rule}: **${item.a.severity} → ${item.b.severity}**`,
 			);

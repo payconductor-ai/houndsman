@@ -27,6 +27,8 @@ import {
 	type BusinessSummary,
 	buildBusinessBrief,
 	buildBusinessSummary,
+	isDegenerateBusinessSummary,
+	parseBusinessSummary,
 	summarizeBusiness,
 } from "../business-summary";
 import { summarizeScope } from "../changed-scope";
@@ -57,6 +59,7 @@ import { selectByBudget, sortByRisk } from "../domain/budget";
 import { Watchdog } from "../domain/watchdog";
 import { ENV_NAMES } from "../env";
 import type { BudgetSelection, ClassificationResult } from "../file-classifier";
+import { businessScore } from "../hunt/review-checks";
 import {
 	type JevCandidate,
 	type JevCandidatesFile,
@@ -83,6 +86,7 @@ import {
 	ManifestWriter,
 } from "../renderers/manifest-writer";
 import type { ContextSummary } from "../report-builder";
+import { configHashOf } from "../run-metadata";
 import { writeRunStatus } from "../run-status";
 import { systemClock } from "../services/clock";
 import { FileClassifier } from "../services/file-classifier";
@@ -804,9 +808,10 @@ export class PreparePipeline {
 			snippets: diff.byFile,
 			domains: businessDomains,
 		};
-		const business = await runStage(timedProgress, "business", () =>
+		const businessResult = await runStage(timedProgress, "business", () =>
 			this.resolveBusinessSummary(businessInput),
 		);
+		const business = businessResult.summary;
 
 		// Seleção única por brief: brief, orçamento, manifesto e plano de IA
 		// precisam enxergar exatamente o mesmo recorte.
@@ -978,9 +983,11 @@ export class PreparePipeline {
 		}
 		const businessSummary = summarizeBusiness(business);
 		messages.push(
-			business.source === "ai"
-				? `Intenção da PR reconstruída pela IA: ${businessSummary.flows} fluxo(s), ${businessSummary.invariants} invariante(s).`
-				: `Intenção da PR determinística (${businessSummary.flows} fluxo(s)) — enriquecida no passo de intenção (${displayPath(ctx.work.businessPaths.brief)}).`,
+			businessResult.reused
+				? `Intenção da PR reutilizada do commit ${shortSha(classification.headSha ?? "")} (${businessSummary.flows} fluxo(s), ${businessSummary.invariants} invariante(s)).`
+				: business.source === "ai"
+					? `Intenção da PR reconstruída pela IA: ${businessSummary.flows} fluxo(s), ${businessSummary.invariants} invariante(s).`
+					: `Intenção da PR determinística (${businessSummary.flows} fluxo(s)) — enriquecida no passo de intenção (${displayPath(ctx.work.businessPaths.brief)}).`,
 		);
 		if (aiPlans.size > 0) {
 			messages.push(
@@ -1555,15 +1562,23 @@ export class PreparePipeline {
 	/**
 	 * Modelo de intenção (Passo 1.4): determinístico sempre, IA quando disponível.
 	 * O brief do passo fica no staging para a skill (subagente) ou o `hunt` (maki).
+	 *
+	 * O modelo é congelado por `(repo, branch, headSha)`: variantes da mesma PR
+	 * reutilizam o mesmo intent (salvo `--refresh-intent`), removendo uma fonte
+	 * grande de variação do alvo de revisão.
 	 */
-	private async resolveBusinessSummary(input: BusinessInput): Promise<BusinessSummary> {
+	private async resolveBusinessSummary(
+		input: BusinessInput,
+	): Promise<{ summary: BusinessSummary; reused: boolean }> {
 		const { ctx, config, opts } = this;
 		const ai = this.deps.ai;
 		const fallback = buildBusinessSummary(input);
+		const cached = this.findCachedBusinessSummary(input);
 		const summary =
-			ai && !opts.noAi
+			cached ??
+			(ai && !opts.noAi
 				? ((await new AiBusinessSummarizer(ai).summarize(input)) ?? fallback)
-				: fallback;
+				: fallback);
 
 		ctx.work.writeBusinessSummary(summary);
 		ctx.storage.writeArtifact(ctx.review.id, {
@@ -1616,7 +1631,63 @@ export class PreparePipeline {
 			content: `${brief.trimEnd()}\n`,
 		});
 
-		return summary;
+		return { summary, reused: cached !== null };
+	}
+
+	/**
+	 * Modelo de intenção já congelado para o mesmo commit (outra variante/run).
+	 *
+	 * Exige `headSha` explícito no artefato e a mesma configuração de regras:
+	 * um intent de outro commit ou de outra config não vale como cache.
+	 */
+	private findCachedBusinessSummary(input: BusinessInput): BusinessSummary | null {
+		const { ctx, opts } = this;
+		if (opts.refreshIntent || opts.noAi || !input.headSha) return null;
+		const configHash = configHashOf(this.config);
+		const scope = Object.keys(input.classification.files);
+		let best: BusinessSummary | null = null;
+		let bestScore = Number.NEGATIVE_INFINITY;
+		for (const candidate of ctx.storage.listReviews(ctx.review.repoKey)) {
+			if (candidate.branch !== ctx.review.branch) continue;
+			const artifact = ctx.storage.readArtifact(
+				candidate.id,
+				BUSINESS_SUMMARY_FILE,
+			);
+			if (!artifact) continue;
+			try {
+				const raw = JSON.parse(artifact.content) as Record<string, unknown>;
+				if (raw.headSha !== input.headSha) continue;
+				const manifest = ctx.storage.readArtifact(candidate.id, "manifest.json");
+				if (manifest) {
+					const parsed = JSON.parse(manifest.content) as {
+						metadata?: { configHash?: unknown };
+					};
+					const candidateHash = parsed.metadata?.configHash;
+					if (
+						typeof candidateHash === "string" &&
+						candidateHash !== configHash
+					) {
+						continue;
+					}
+				}
+				const summary = parseBusinessSummary(raw, "reviewer", input.headSha);
+				if (
+					!summary ||
+					summary.source === "deterministic" ||
+					isDegenerateBusinessSummary(summary)
+				) {
+					continue;
+				}
+				const score = businessScore(summary, scope);
+				if (score > bestScore) {
+					best = summary;
+					bestScore = score;
+				}
+			} catch {
+				// Artefato corrompido não invalida o cache de outros candidatos.
+			}
+		}
+		return best;
 	}
 
 	/**

@@ -14,10 +14,12 @@ import {
 	type GoldenFinding,
 	type GoldenRunScore,
 	type GoldenSet,
+	type GoldenSummary,
 	goldenToJson,
 	parseGoldenSet,
 	renderGoldenReport,
 	scoreGolden,
+	summarizeGoldenRuns,
 } from "../golden";
 import { normalizePath } from "../hunt/review-checks";
 import { currentBranch } from "../pr-context";
@@ -40,6 +42,7 @@ export type GoldenResult = {
 	markdown: string;
 	json: string;
 	set: GoldenSet;
+	summary: GoldenSummary;
 	runs: GoldenRunScore[];
 	/** Run onde o relatório foi gravado (a mais recente avaliada). */
 	target: ReviewRecord;
@@ -151,6 +154,7 @@ export function runGolden(
 		};
 	});
 
+	const summary = summarizeGoldenRuns(set, runs);
 	const markdown = renderGoldenReport(set, runs);
 	const json = goldenToJson(set, runs);
 	const target = reviews[0];
@@ -169,6 +173,7 @@ export function runGolden(
 		markdown,
 		json,
 		set,
+		summary,
 		runs,
 		target,
 		artifacts: { markdown: `${base}.md`, json: `${base}.json` },

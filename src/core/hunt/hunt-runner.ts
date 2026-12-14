@@ -32,9 +32,11 @@ import {
 } from "./maki-prompt";
 import {
 	extractJsonObject,
+	type MakiPassKind,
 	type MakiProcessRunner,
 	type MakiRunMetrics,
 	type MakiUsage,
+	makiTurnBudget,
 } from "./maki-runner";
 import { mapPool } from "./pool";
 import {
@@ -164,6 +166,8 @@ export type HuntWatchdogResult = {
 		source: BusinessSummary["source"];
 		score: number;
 	};
+	/** Alguma passada do watchdog alcançou o teto de turnos. */
+	budgetExceeded?: boolean;
 };
 
 /** Agregados do relatório. */
@@ -183,6 +187,8 @@ export type HuntTotals = {
 	inputTokens: number;
 	outputTokens: number;
 	totalTokens: number;
+	/** Watchdogs que alcançaram o teto de turnos em alguma passada. */
+	budgetExceeded: number;
 };
 
 /** Relatório persistido como `hunt-report.json`. */
@@ -225,6 +231,8 @@ export type HuntRunnerOptions = {
 	 * identificador, idempotência, contrato). Default: ligada.
 	 */
 	secondOpinion?: boolean;
+	/** Ignora o modelo de intenção já gravado e executa o pré-passe novamente. */
+	refreshIntent?: boolean;
 	runner: MakiProcessRunner;
 	onEvent?: (event: HuntEvent) => void;
 };
@@ -242,7 +250,7 @@ export class HuntRunner {
 		const startedMs = Date.now();
 		// Intenção primeiro: o revisor `general` e os demais watchdogs leem o
 		// mesmo `business-summary.json` do staging.
-		const businessSource = await this.runIntent();
+		const businessSource = await this.runIntent(activeIds);
 		// Snapshot único: o `general` pode devolver outro modelo no meio da onda;
 		// os demais watchdogs precisam do mesmo contrato do brief que receberam.
 		const businessModel = this.options.work.readBusinessSummary();
@@ -266,14 +274,26 @@ export class HuntRunner {
 	}
 
 	/**
-	 * Pré-passe de intenção (IA embutida). Roda mesmo quando o prepare já trouxe
-	 * um modelo da IA: o modelo do prepare sai de um payload resumido e já veio
-	 * **mais pobre** que o da rodada anterior (8 fluxos/4 decisões × 10/8). Aqui
-	 * a decisão é por riqueza (`chooseBusinessSummary`), então a passada extra só
-	 * pode melhorar. Falha mantém o modelo existente (fail-open).
+	 * Pré-passe de intenção (IA embutida). Reutiliza o modelo já congelado para
+	 * o commit (IA/revisor do prepare) salvo `--refresh-intent` — rodar sempre
+	 * mudava o alvo da revisão entre variantes da mesma PR. Falha mantém o
+	 * modelo existente (fail-open).
 	 */
-	private async runIntent(): Promise<BusinessSummary["source"] | undefined> {
+	private async runIntent(
+		activeIds: readonly string[],
+	): Promise<BusinessSummary["source"] | undefined> {
 		const existing = this.options.work.readBusinessSummary();
+		// Modelo da IA do prepare é autoritativo (o prepare já aplicou o cache
+		// ou o `--refresh-intent`); o pré-passe só enriquece determinístico ou
+		// quando pedimos refresh explícito de um modelo de revisor.
+		const skipIntent =
+			existing &&
+			(existing.source === "ai" ||
+				(existing.source !== "deterministic" && !this.options.refreshIntent));
+		if (skipIntent) {
+			this.emit({ type: "intent", status: "skipped", source: existing.source });
+			return existing.source;
+		}
 
 		let brief: string;
 		try {
@@ -310,9 +330,11 @@ export class HuntRunner {
 				lastError = "a resposta final não contém um objeto JSON.";
 				continue;
 			}
+			const headSha = this.currentHeadSha(existing);
 			const summary = parseBusinessSummary(
-				{ ...raw, source: "reviewer" },
+				{ ...raw, source: "reviewer", ...(headSha ? { headSha } : {}) },
 				"reviewer",
+				headSha,
 			);
 			if (!summary) {
 				lastError = "JSON fora do schema do modelo de intenção.";
@@ -331,6 +353,10 @@ export class HuntRunner {
 			const decision = chooseBusinessSummary(
 				this.options.work.readBusinessSummary(),
 				summary,
+				{
+					force: this.options.refreshIntent === true,
+					scope: this.intentScope(activeIds),
+				},
 			);
 			if (!decision.accepted || !decision.summary) {
 				// Modelo inferior: repetir não melhora e custa sessão. Mantém o vigente.
@@ -345,6 +371,31 @@ export class HuntRunner {
 
 		this.emit({ type: "intent", status: "failed", error: lastError });
 		return existing?.source ?? "deterministic";
+	}
+
+	/** Commit atual (preferindo o modelo já gravado, que traz `headSha`). */
+	private currentHeadSha(existing?: BusinessSummary | null): string | undefined {
+		const review = this.options.work.review;
+		return existing?.headSha ?? review.headSha ?? review.reviewedSha;
+	}
+
+	/** Arquivos do escopo dos briefs ativos (valida fluxos do intent). */
+	private intentScope(activeIds: readonly string[]): string[] {
+		const files = new Set<string>();
+		for (const id of activeIds) {
+			try {
+				const brief = readFileSync(this.options.work.briefFile(id), "utf8");
+				for (const file of [
+					...briefDomainFiles(brief),
+					...briefSkimFiles(brief),
+				]) {
+					files.add(file);
+				}
+			} catch {
+				// Brief ausente é reportado no próprio watchdog.
+			}
+		}
+		return [...files];
 	}
 
 	/**
@@ -389,18 +440,19 @@ export class HuntRunner {
 		// arquivos e um brief de ~60 KB; competir com `checks`/`rules` no mesmo JSON
 		// é o que fazia o `general` devolver 2 achados e 10/10 checks sem lastro.
 		const isGeneral = watchdogId === GENERAL_WATCHDOG_ID;
-		const requestBusiness = isGeneral && business?.source !== "ai";
 		const basePrompt = renderHuntPrompt({
 			projectName: this.options.projectName,
 			watchdogId,
 			brief,
 			bookkeeping: !isGeneral,
-			requestBusiness,
 		});
 		// Checklist derivado do brief: cada fluxo/invariante do modelo de intenção
 		// e cada regra numerada precisa de uma verificação declarada.
 		const expected = expectedReviewItems(brief, business, watchdogId);
 		const expectedRules = briefRules(brief);
+		const fileCount = briefDomainFiles(brief).length + briefSkimFiles(brief).length;
+		const budgetFor = (kind: MakiPassKind): number =>
+			makiTurnBudget(kind, { briefChars: brief.length, files: fileCount });
 		// `at` só conta como prova quando aponta para arquivo/linha existentes.
 		const resolveAt = makeAtResolver(this.options.root);
 
@@ -408,7 +460,9 @@ export class HuntRunner {
 		let attempts = 0;
 		const accumulated: MakiRunMetrics = { durationMs: 0 };
 
-		const first = await this.executePass(watchdogId, basePrompt);
+		const first = await this.executePass(watchdogId, basePrompt, {
+			maxTurns: budgetFor(isGeneral ? "general" : "base"),
+		});
 		mergeMetrics(accumulated, first.metrics);
 		attempts += first.attempts;
 		if (!first.ok) {
@@ -450,6 +504,7 @@ export class HuntRunner {
 					items: expected,
 					ruleIds: expectedRules.map((rule) => rule.id),
 				}),
+				{ maxTurns: budgetFor("checklist") },
 			);
 			mergeMetrics(accumulated, verdicts.metrics);
 			attempts += verdicts.attempts;
@@ -498,8 +553,11 @@ export class HuntRunner {
 				const coveragePass = accumulated.sessionId
 					? await this.executePass(watchdogId, suffix, {
 							resume: accumulated.sessionId,
+							maxTurns: budgetFor("checklist"),
 						})
-					: await this.executePass(watchdogId, `${basePrompt}\n${suffix}`);
+					: await this.executePass(watchdogId, `${basePrompt}\n${suffix}`, {
+							maxTurns: budgetFor("checklist"),
+						});
 				mergeMetrics(accumulated, coveragePass.metrics);
 				attempts += coveragePass.attempts;
 				if (coveragePass.ok) {
@@ -565,8 +623,11 @@ export class HuntRunner {
 			const second = accumulated.sessionId
 				? await this.executePass(watchdogId, suffix, {
 						resume: accumulated.sessionId,
+						maxTurns: budgetFor("checklist"),
 					})
-				: await this.executePass(watchdogId, `${basePrompt}\n${suffix}`);
+				: await this.executePass(watchdogId, `${basePrompt}\n${suffix}`, {
+						maxTurns: budgetFor("checklist"),
+					});
 			mergeMetrics(accumulated, second.metrics);
 			attempts += second.attempts;
 			if (second.ok) {
@@ -633,6 +694,7 @@ export class HuntRunner {
 						message: finding.message,
 					})),
 				}),
+				{ maxTurns: budgetFor("adversarial") },
 			);
 			mergeMetrics(accumulated, opinion.metrics);
 			attempts += opinion.attempts;
@@ -722,6 +784,7 @@ export class HuntRunner {
 						}
 					: undefined,
 			business: businessDecision,
+			...(accumulated.budgetExceeded ? { budgetExceeded: true } : {}),
 		};
 		this.emit({
 			type: "done",
@@ -738,7 +801,7 @@ export class HuntRunner {
 	private async executePass(
 		watchdogId: string,
 		basePrompt: string,
-		options: { resume?: string } = {},
+		options: { resume?: string; maxTurns?: number } = {},
 	): Promise<PassOutcome> {
 		let attempts = 0;
 		let lastError = "";
@@ -760,6 +823,8 @@ export class HuntRunner {
 					: resume
 						? renderResumeSuffix(lastError, watchdogId)
 						: `${basePrompt}\n${renderRetrySuffix(lastError)}`;
+			const maxTurns =
+				attempts > 1 && resume ? makiTurnBudget("resume") : options.maxTurns;
 			const result = await this.options.runner.run({
 				prompt,
 				cwd: this.options.root,
@@ -767,9 +832,20 @@ export class HuntRunner {
 				apiKeyEnv: this.options.apiKeyEnv,
 				apiKey: this.options.apiKey,
 				resume,
+				maxTurns,
 				timeoutMs: this.options.timeoutMs,
 			});
 			mergeMetrics(metrics, result.metrics);
+			if (maxTurns && maxTurns > 0) {
+				metrics.maxTurns = maxTurns;
+				if (
+					result.metrics.budgetExceeded ||
+					(result.metrics.numTurns !== undefined &&
+						result.metrics.numTurns >= maxTurns)
+				) {
+					metrics.budgetExceeded = true;
+				}
+			}
 
 			if (!result.ok) {
 				lastError = result.error;
@@ -811,7 +887,7 @@ export class HuntRunner {
 				// O revisor de fluxo devolve o modelo de intenção no JSON.
 				reviewerBusiness:
 					watchdogId === GENERAL_WATCHDOG_ID
-						? reviewerBusinessOf(raw)
+						? reviewerBusinessOf(raw, this.currentHeadSha())
 						: undefined,
 				attempts,
 				metrics,
@@ -827,25 +903,19 @@ export class HuntRunner {
 	}
 
 	/**
-	 * Aplica o modelo devolvido pelo `general` somente se ele for mais rico que
-	 * o já gravado — o revisor reconstrói a intenção sem ver o JSON inteiro e já
-	 * substituiu um modelo da IA (5 fluxos) por um resumo sem fluxos.
+	 * O `general` não sobrescreve o modelo de intenção no meio da run: os briefs
+	 * e o checklist já foram derivados do vigente. Registra a recusa para
+	 * diagnóstico no `hunt-report`.
 	 */
 	private applyReviewerBusiness(
 		watchdogId: string,
 		incoming: BusinessSummary | undefined,
 	): HuntWatchdogResult["business"] {
 		if (watchdogId !== GENERAL_WATCHDOG_ID || !incoming) return undefined;
-		const decision = chooseBusinessSummary(
-			this.options.work.readBusinessSummary(),
-			incoming,
-		);
-		if (decision.accepted && decision.summary) {
-			this.options.work.writeBusinessSummary(decision.summary);
-		}
+		const existing = this.options.work.readBusinessSummary();
 		return {
-			accepted: decision.accepted,
-			source: decision.summary?.source ?? incoming.source,
+			accepted: false,
+			source: existing?.source ?? incoming.source,
 			score: businessScore(incoming),
 		};
 	}
@@ -967,6 +1037,7 @@ function mergeChunkResults(
 					}
 				: undefined,
 		business,
+		...(results.some((item) => item.budgetExceeded) ? { budgetExceeded: true } : {}),
 	};
 }
 
@@ -983,14 +1054,19 @@ function mergeChunkResults(
 	| { ok: false; error: string; attempts: number; metrics: MakiRunMetrics };
 
 /** Modelo de intenção que o `general` devolve no JSON (se válido). */
-function reviewerBusinessOf(raw: unknown): BusinessSummary | undefined {
+function reviewerBusinessOf(raw: unknown, headSha?: string): BusinessSummary | undefined {
 	if (typeof raw !== "object" || raw === null) return undefined;
 	const summary = (raw as Record<string, unknown>).businessSummary;
 	if (typeof summary !== "object" || summary === null) return undefined;
 	return (
 		parseBusinessSummary(
-			{ ...(summary as Record<string, unknown>), source: "reviewer" },
+			{
+				...(summary as Record<string, unknown>),
+				source: "reviewer",
+				...(headSha ? { headSha } : {}),
+			},
 			"reviewer",
+			headSha,
 		) ?? undefined
 	);
 }
@@ -1146,6 +1222,8 @@ function mergeMetrics(target: MakiRunMetrics, source: MakiRunMetrics): void {
 	if (source.costUsd !== undefined) {
 		target.costUsd = (target.costUsd ?? 0) + source.costUsd;
 	}
+	if (source.maxTurns !== undefined) target.maxTurns = source.maxTurns;
+	if (source.budgetExceeded) target.budgetExceeded = true;
 	if (source.usage) {
 		target.usage = {
 			inputTokens:
@@ -1179,6 +1257,7 @@ function failedResult(
 		numTurns: metrics.numTurns,
 		costUsd: metrics.costUsd,
 		usage: metrics.usage,
+		...(metrics.budgetExceeded ? { budgetExceeded: true } : {}),
 		error,
 	};
 }
@@ -1196,6 +1275,7 @@ function totalsOf(watchdogs: readonly HuntWatchdogResult[]): HuntTotals {
 		inputTokens: 0,
 		outputTokens: 0,
 		totalTokens: 0,
+		budgetExceeded: 0,
 	};
 	for (const watchdog of watchdogs) {
 		if (watchdog.status === "done") totals.done++;
@@ -1206,6 +1286,7 @@ function totalsOf(watchdogs: readonly HuntWatchdogResult[]): HuntTotals {
 		totals.inputTokens += watchdog.usage?.inputTokens ?? 0;
 		totals.outputTokens += watchdog.usage?.outputTokens ?? 0;
 		totals.totalTokens += watchdog.usage?.totalTokens ?? 0;
+		if (watchdog.budgetExceeded) totals.budgetExceeded++;
 	}
 	totals.costUsd = Number(totals.costUsd.toFixed(6));
 	// O maki reporta entrada/saída e deixa `totalTokens` vazio: sem a soma o

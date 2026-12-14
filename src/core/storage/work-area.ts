@@ -213,6 +213,7 @@ export class ReviewWorkArea {
 			return parseBusinessSummary(
 				readJsonFile(this.businessPaths.summary),
 				"reviewer",
+				this.review.headSha ?? this.review.reviewedSha,
 			);
 		} catch {
 			return null;

@@ -14,6 +14,7 @@ import {
 	renderComparison,
 } from "../compare";
 import { currentBranch } from "../pr-context";
+import type { RunMetadata } from "../run-metadata";
 import type { RepoIdentity, ReviewRecord, StorageProvider } from "../storage/types";
 import type { Severity } from "../types";
 
@@ -40,6 +41,7 @@ export type CompareResult = {
 type ManifestShape = {
 	watchdogs?: { files?: string[]; overflow?: number }[];
 	ai?: { model?: string };
+	metadata?: RunMetadata;
 };
 
 type ReportShape = { durationMs?: number };
@@ -186,7 +188,8 @@ function snapshotOf(
 		branch: review.branch,
 		variant: review.variant,
 		headSha: review.headSha ?? review.reviewedSha,
-		model: hunt?.model ?? manifest?.ai?.model,
+		model: hunt?.model ?? manifest?.ai?.model ?? manifest?.metadata?.model,
+		metadata: manifest?.metadata,
 		findings,
 		bySeverity: countBySeverity(findings),
 		harness: hunt ? harnessOf(hunt) : undefined,

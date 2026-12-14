@@ -169,6 +169,22 @@ describe("temperature e providerOptions", () => {
 		});
 	});
 
+	test("objetos estruturados usam temperature 0 por default (override respeitado)", async () => {
+		const provider = new FakeModelProvider(() => ({ ok: true }));
+		const client = new AiClient({ project, provider });
+		await client.generateObject("business", {
+			prompt: "oi",
+			outputSchema: z.object({ ok: z.boolean() }),
+		});
+		expect(provider.requests[0]?.temperature).toBe(0);
+		await client.generateObject("business", {
+			prompt: "oi",
+			outputSchema: z.object({ ok: z.boolean() }),
+			temperature: 0.3,
+		});
+		expect(provider.requests[1]?.temperature).toBe(0.3);
+	});
+
 	test("thinking configurado pelo projeto vence o default", async () => {
 		const configured = new ProjectConfig({
 			...fakeHoundsmanConfig,
