@@ -187,13 +187,16 @@ describe("baseline — camada gerada", () => {
 			);
 			expect(contents).toMatchSnapshot();
 
-			// Assets copiados (skill docs): hash estável, sem colar o markdown inteiro.
+			// Assets copiados (skill docs): hash estável (normalizado para LF, independente
+			// do checkout do git), sem colar o markdown inteiro.
 			const skillDocs = files
 				.filter((file) => file.startsWith(".houndsman/core/skill/"))
 				.map((file) => ({
 					file,
 					sha256: createHash("sha256")
-						.update(readFileSync(join(cwd, file), "utf8"))
+						.update(
+							readFileSync(join(cwd, file), "utf8").replace(/\r\n/g, "\n"),
+						)
 						.digest("hex")
 						.slice(0, 16),
 				}));

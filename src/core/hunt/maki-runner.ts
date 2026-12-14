@@ -194,9 +194,29 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 				// e o stderr abaixo explicam o motivo.
 			}
 
-			// Consome os pipes desde já para não travar em saídas grandes.
-			const stdoutPromise = new Response(proc.stdout).text();
-			const stderrPromise = new Response(proc.stderr).text();
+			// Consome os pipes desde já para não travar em saídas grandes. Leitores
+			// explícitos permitem cancelar a leitura no timeout: um filho que herda
+			// os pipes segura o EOF mesmo depois que o processo direto morre.
+			const stdoutReader = proc.stdout.getReader();
+			const stderrReader = proc.stderr.getReader();
+			const readAll = async (
+				reader: ReadableStreamDefaultReader<Uint8Array>,
+			): Promise<string> => {
+				const decoder = new TextDecoder();
+				let text = "";
+				try {
+					for (;;) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						text += decoder.decode(value, { stream: true });
+					}
+				} catch {
+					// Leitura cancelada no timeout: devolve o que já chegou.
+				}
+				return text + decoder.decode();
+			};
+			const stdoutPromise = readAll(stdoutReader);
+			const stderrPromise = readAll(stderrReader);
 			const timer = setTimeout(
 				() => {
 					timedOut = true;
@@ -206,6 +226,9 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 			);
 			const exitCode = await proc.exited;
 			clearTimeout(timer);
+			if (timedOut) {
+				await Promise.allSettled([stdoutReader.cancel(), stderrReader.cancel()]);
+			}
 			const [stdout, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
 			const durationMs = Date.now() - started;
 			const parsed = parseMakiOutput(stdout);

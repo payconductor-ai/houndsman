@@ -659,39 +659,39 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
 [
   {
     "file": ".houndsman/core/skill/AUDIT-PROTOCOL.md",
-    "sha256": "937826f766a85eae",
+    "sha256": "da1607e6f5b3e78f",
   },
   {
     "file": ".houndsman/core/skill/OUTPUT-FORMAT.md",
-    "sha256": "b02bf551d8c7aaea",
+    "sha256": "847849ab72cf6e81",
   },
   {
     "file": ".houndsman/core/skill/README.md",
-    "sha256": "314bdbd672e23d5b",
+    "sha256": "2cab371626b3e1e9",
   },
   {
     "file": ".houndsman/core/skill/SETUP.md",
-    "sha256": "70b3cefc36574ae9",
+    "sha256": "78fd950d71fd7eaa",
   },
   {
     "file": ".houndsman/core/skill/example-resume.md",
-    "sha256": "4993f56afdf2ffd1",
+    "sha256": "12807be6e58f1c92",
   },
   {
     "file": ".houndsman/core/skill/fix.md",
-    "sha256": "fc2cb85c81e9c901",
+    "sha256": "e5e9d3c2f1ece3fc",
   },
   {
     "file": ".houndsman/core/skill/hunt.md",
-    "sha256": "2a443f583dbf73a7",
+    "sha256": "e325f0914b6bf849",
   },
   {
     "file": ".houndsman/core/skill/train.md",
-    "sha256": "3a1cb332877f6636",
+    "sha256": "6356c3bc1416189e",
   },
   {
     "file": ".houndsman/core/skill/verify.md",
-    "sha256": "93b7b7194a4f6201",
+    "sha256": "30590b0b7922f32b",
   },
 ]
 `;
@@ -794,7 +794,7 @@ exports[`baseline — artefatos de prepare/finalize gera classification, brief, 
   "headSha": "<sha>",
   "metadata": {
     "version": 1,
-    "coreVersion": "0.25.0",
+    "coreVersion": "0.26.0",
     "configHash": "<fingerprint>",
     "briefsHash": "<fingerprint>",
     "businessHash": "<fingerprint>",
