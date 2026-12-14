@@ -9,17 +9,23 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCompare } from "../core/commands/compare";
+import { runCompare, runStability } from "../core/commands/compare";
 import { parseReviewArgs } from "../core/commands/review";
 import {
 	buildComparison,
 	type ComparisonFinding,
 	countBySeverity,
+	groupFindingFamilies,
 	type ReviewSnapshot,
 	renderComparison,
 } from "../core/compare";
 import type { FindingsStateFile } from "../core/findings-state";
 import { reviewSlug, sanitizeVariant } from "../core/report-builder";
+import {
+	buildStability,
+	renderStabilityReport,
+	stabilityToJson,
+} from "../core/stability";
 import { buildRepoIdentity } from "../core/storage/repo-identity";
 import { SQLiteStorageProvider } from "../core/storage/sqlite/sqlite-storage";
 
@@ -399,6 +405,175 @@ describe("buildComparison", () => {
 		expect(markdown).toContain("achado 24");
 		expect(markdown).not.toContain("achado(s)");
 	});
+
+	test("agrupa família da mesma regra em arquivos diferentes com locais", () => {
+		const findings = [
+			finding("f1", {
+				file: "src/a.ts",
+				line: 10,
+				rule: "Promover: incrementar versão",
+				message: "versão não incrementada em a",
+			}),
+			finding("f2", {
+				file: "src/b.ts",
+				line: 20,
+				rule: "Promover: incrementar versão",
+				message: "versão não incrementada em b",
+			}),
+		];
+		const families = groupFindingFamilies(findings);
+		expect(families).toHaveLength(1);
+		expect(families[0]?.files).toEqual(["src/a.ts", "src/b.ts"]);
+		expect(families[0]?.locations).toEqual(["src/a.ts:10", "src/b.ts:20"]);
+
+		const markdown = renderComparison(
+			buildComparison(snapshot("A", []), snapshot("B", findings)),
+		);
+		expect(markdown).toContain("2 ocorrência(s) em 2 arquivo(s)");
+		expect(markdown).toContain("`src/b.ts:20` — versão não incrementada em b");
+	});
+});
+
+describe("estabilidade (N repetições)", () => {
+	const runs: ReviewSnapshot[] = [
+		{
+			...snapshot(
+				"v1",
+				[
+					finding("f1", {
+						file: "src/a.ts",
+						line: 10,
+						rule: "Evitar any",
+						severity: "attention",
+					}),
+					finding("f2", {
+						file: "src/b.ts",
+						line: 20,
+						rule: "Evitar any",
+						severity: "attention",
+					}),
+				],
+				"v1",
+			),
+			metadata: {
+				version: 1,
+				coreVersion: "0.25.0",
+				configHash: "cfg-1",
+				briefsHash: "briefs-1",
+			},
+		},
+		{
+			...snapshot(
+				"v2",
+				[
+					finding("f1", {
+						file: "src/a.ts",
+						line: 11,
+						rule: "Evitar any",
+						severity: "blocking",
+					}),
+					finding("f3", {
+						file: "src/c.ts",
+						line: 30,
+						rule: "Outra regra",
+						severity: "suggestion",
+					}),
+				],
+				"v2",
+			),
+			metadata: {
+				version: 1,
+				coreVersion: "0.25.0",
+				configHash: "cfg-1",
+				briefsHash: "briefs-1",
+			},
+		},
+		{
+			...snapshot(
+				"v3",
+				[
+					finding("f1", {
+						file: "src/a.ts",
+						line: 12,
+						rule: "Evitar any",
+						severity: "attention",
+					}),
+				],
+				"v3",
+			),
+			metadata: {
+				version: 1,
+				coreVersion: "0.25.0",
+				configHash: "cfg-2",
+				briefsHash: "briefs-1",
+			},
+		},
+	];
+
+	test("compara metadados entre todos os pares, mesmo sem metadados no primeiro", () => {
+		const legacy = snapshot("legacy", [
+			finding("f1", { file: "src/a.ts", rule: "Regra" }),
+		]);
+		const withMetadata = (label: string, configHash: string): ReviewSnapshot => ({
+			...snapshot(label, [finding("f1", { file: "src/a.ts", rule: "Regra" })]),
+			metadata: {
+				version: 1,
+				coreVersion: "0.25.0",
+				configHash,
+				briefsHash: "briefs-1",
+			},
+		});
+		const report = buildStability("feature/x", [
+			legacy,
+			withMetadata("v1", "cfg-1"),
+			withMetadata("v2", "cfg-2"),
+		]);
+		expect(report.comparability.comparable).toBe(false);
+		expect(
+			report.comparability.divergences.some((item) => item.key === "configHash"),
+		).toBe(true);
+	});
+
+	test("calcula presença X/N, núcleo estável, churn, flip e famílias", () => {
+		const report = buildStability("feature/x", runs);
+		expect(report.totalRuns).toBe(3);
+		expect(report.stableCore.map((cluster) => cluster.file)).toEqual(["src/a.ts"]);
+		expect(report.stableCore[0]?.presentIn).toBe(3);
+		expect(report.churn.map((cluster) => cluster.file).sort()).toEqual([
+			"src/b.ts",
+			"src/c.ts",
+		]);
+		expect(report.severityFlips).toHaveLength(1);
+		expect(report.severityFlips[0]?.file).toBe("src/a.ts");
+		expect(report.comparability.comparable).toBe(false);
+		expect(
+			report.comparability.divergences.some((item) => item.key === "configHash"),
+		).toBe(true);
+
+		const family = report.families.find((item) => item.key.includes("evitar any"));
+		expect(family?.files).toEqual(["src/a.ts", "src/b.ts"]);
+		expect(family?.locations).toEqual([
+			"src/a.ts:10",
+			"src/a.ts:11",
+			"src/a.ts:12",
+			"src/b.ts:20",
+		]);
+
+		const markdown = renderStabilityReport(report);
+		expect(markdown).toContain("# Estabilidade — `feature/x` (3 run(s))");
+		expect(markdown).toContain("## Núcleo estável (1)");
+		expect(markdown).toContain("## Churn (2)");
+		expect(markdown).toContain("## Flip de severidade (1)");
+		expect(markdown).toContain("## Famílias de achados");
+		expect(markdown).toContain("Runs não comparáveis");
+		expect(markdown).toContain("`configHash`");
+		expect(markdown).toContain("1/3");
+
+		const json = JSON.parse(stabilityToJson(report)) as {
+			stableCore: unknown[];
+		};
+		expect(json.stableCore).toHaveLength(1);
+	});
 });
 
 describe("--variant", () => {
@@ -496,6 +671,28 @@ describe("--variant", () => {
 				expect(
 					storage.readArtifact(variant.id, result.artifacts.json)?.content,
 				).toContain("onlyB");
+
+				const active = storage.getOrCreateReview({
+					repo,
+					branch: "feature/x",
+					variant: "andamento",
+					slug: "feature-x--andamento-9f9f9f",
+				});
+				storage.updateReview(active.id, {
+					status: "reviewing",
+					updatedAt: "2026-01-02T00:00:00.000Z",
+				});
+
+				const stability = runStability(storage, repo, {
+					branch: "feature/x",
+				});
+				expect(stability.runs).toHaveLength(2);
+				expect(stability.markdown).not.toContain("andamento");
+				expect(stability.markdown).toContain("# Estabilidade");
+				const written = stability.runs
+					.map((run) => storage.readArtifact(run.id, stability.artifacts.json))
+					.find(Boolean);
+				expect(written?.kind).toBe("compare");
 			} finally {
 				storage.close();
 				rmSync(dir, { recursive: true, force: true });

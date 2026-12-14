@@ -16,7 +16,7 @@ import type { JevCandidatesFile } from "../jev";
 import { BUSINESS_SUMMARY_FILE, OUTPUT_FORMAT_PATH } from "../paths";
 import type { ProjectConfig } from "../project-config";
 import type { FindingCoercion, MergedFinding } from "../report-builder";
-import { buildRunMetadata, type RunMetadata } from "../run-metadata";
+import { aiPlanHashOf, buildRunMetadata, type RunMetadata } from "../run-metadata";
 import { systemClock } from "../services/clock";
 import type { ReviewRecord, StorageProvider } from "../storage/types";
 import type { ReviewWorkArea } from "../storage/work-area";
@@ -195,6 +195,7 @@ export class ManifestWriter {
 		const metadata = buildRunMetadata({
 			config: this.project.raw,
 			briefs: this.readBriefs(),
+			aiPlanHash: this.currentAiPlanHash(),
 			business: this.currentBusiness(),
 			model: this.currentModel(ai),
 			previous: this.previousMetadata(),
@@ -275,6 +276,25 @@ export class ManifestWriter {
 				);
 			}
 			return briefs;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** Hash dos planos de IA persistidos (`ai-briefs.json`), independente do prompt base. */
+	private currentAiPlanHash(): string | undefined {
+		const artifact = this.storage.readArtifact(this.review.id, "ai-briefs.json");
+		if (!artifact) return undefined;
+		try {
+			const parsed = JSON.parse(artifact.content) as {
+				plans?: Record<string, unknown>;
+			};
+			const plans = parsed.plans;
+			if (!plans || typeof plans !== "object" || Array.isArray(plans)) {
+				return undefined;
+			}
+			if (Object.keys(plans).length === 0) return undefined;
+			return aiPlanHashOf(plans);
 		} catch {
 			return undefined;
 		}

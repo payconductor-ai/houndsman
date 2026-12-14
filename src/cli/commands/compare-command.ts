@@ -6,13 +6,17 @@
  *   houndsman compare feature-x--baseline-1a2b3c feature-x--otimizado-9f8e7d
  */
 
-import { listRunsForCompare, runCompare } from "../../core/commands/compare";
+import {
+	listRunsForCompare,
+	runCompare,
+	runStability,
+} from "../../core/commands/compare";
 import { ArgParser } from "../arg-parser";
 import { COMPARE_HELP } from "../help";
 import type { CliContext, Command } from "./command";
 
 /** Flags com valor (não entram nos positionais). */
-const VALUE_FLAGS = new Set(["--branch", "--a", "--b", "--config"]);
+const VALUE_FLAGS = new Set(["--branch", "--a", "--b", "--variant", "--config"]);
 
 /** Argumentos posicionais (ignora flags com valor). */
 function positionals(args: readonly string[]): string[] {
@@ -40,6 +44,29 @@ export class CompareCommand implements Command {
 
 		const engine = await context.engine();
 		const branch = parser.value("--branch");
+
+		if (parser.has("--stability")) {
+			try {
+				const result = runStability(engine.storage, engine.repo, {
+					branch,
+					variant: parser.value("--variant"),
+				});
+				if (parser.has("--json")) {
+					context.out(result.json.trimEnd());
+				} else {
+					context.out(result.markdown.trimEnd());
+					context.logger.success(
+						`Estabilidade salva em ${result.artifacts.markdown} (${result.runs.length} run(s)).`,
+					);
+				}
+				return 0;
+			} catch (error) {
+				context.err(error instanceof Error ? error.message : String(error));
+				return 1;
+			} finally {
+				engine.close();
+			}
+		}
 
 		if (parser.has("--list")) {
 			const runs = listRunsForCompare(engine.storage, engine.repo, branch);

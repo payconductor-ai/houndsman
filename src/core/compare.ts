@@ -344,15 +344,79 @@ function metricRow(label: string, a: string, b: string, delta = "—"): string {
 	return `| ${label} | ${a} | ${b} | ${delta} |`;
 }
 
-/** Lista compacta de um conjunto de achados (sem truncar: o JSON é o artefato). */
+/** Família de achados: mesma regra/causa em um ou mais arquivos. */
+export type ComparisonFindingFamily = {
+	key: string;
+	rule: string;
+	ruleId?: string;
+	severity: Severity;
+	findings: ComparisonFinding[];
+	files: string[];
+	locations: string[];
+};
+
+/** Agrupa achados pela identidade da regra (para visão de família com locais). */
+export function groupFindingFamilies(
+	findings: readonly ComparisonFinding[],
+): ComparisonFindingFamily[] {
+	const families = new Map<string, ComparisonFindingFamily>();
+	for (const finding of findings) {
+		const key = ruleKeyOf(finding) || finding.rule.trim().toLowerCase();
+		let family = families.get(key);
+		if (!family) {
+			family = {
+				key,
+				rule: finding.rule,
+				ruleId: finding.ruleId,
+				severity: finding.severity,
+				findings: [],
+				files: [],
+				locations: [],
+			};
+			families.set(key, family);
+		}
+		family.findings.push(finding);
+		const file = normalizeFindingPath(finding.file);
+		if (!family.files.includes(file)) family.files.push(file);
+		const line = finding.line !== undefined ? `:${finding.line}` : "";
+		family.locations.push(`${file}${line}`);
+		if (
+			SEVERITY_ORDER.indexOf(finding.severity) <
+			SEVERITY_ORDER.indexOf(family.severity)
+		) {
+			family.severity = finding.severity;
+		}
+	}
+	return [...families.values()].sort(
+		(left, right) =>
+			SEVERITY_ORDER.indexOf(left.severity) -
+				SEVERITY_ORDER.indexOf(right.severity) ||
+			left.key.localeCompare(right.key),
+	);
+}
+
+/** Lista de achados (famílias cross-file agrupadas com locais; sem truncar). */
 function findingList(title: string, findings: readonly ComparisonFinding[]): string[] {
 	if (findings.length === 0) return [`## ${title}`, "", "_Nenhum._", ""];
 	const lines = [`## ${title} (${findings.length})`, ""];
-	for (const finding of findings) {
-		const line = finding.line !== undefined ? `:${finding.line}` : "";
+	for (const family of groupFindingFamilies(findings)) {
+		const grouped = family.findings.length > 1 && family.files.length > 1;
+		if (!grouped) {
+			for (const finding of family.findings) {
+				const line = finding.line !== undefined ? `:${finding.line}` : "";
+				lines.push(
+					`- **${finding.severity}** · \`${finding.file}${line}\` — ${finding.message}`,
+				);
+			}
+			continue;
+		}
 		lines.push(
-			`- **${finding.severity}** · \`${finding.file}${line}\` — ${finding.message}`,
+			`- **${family.severity}** · \`${family.rule}\` — ${family.findings.length} ocorrência(s) em ${family.files.length} arquivo(s):`,
 		);
+		for (const finding of family.findings) {
+			const line = finding.line !== undefined ? `:${finding.line}` : "";
+			lines.push(`  - \`${finding.file}${line}\` — ${finding.message}`);
+		}
 	}
 	lines.push("");
 	return lines;
@@ -418,21 +482,22 @@ export function renderComparison(comparison: ReviewComparison): string {
 			: (shaA ?? shaB)
 				? `**Commits:** \`${shaA ?? shaB}\``
 				: undefined;
-	const nonCommitDivergences = comparison.incomparabilities.filter(
-		(item) => item.field !== "commit",
-	);
+	const divergenceValue = (value: string | undefined): string => {
+		if (!value) return "—";
+		return value.length > 16 ? `${value.slice(0, 16)}…` : value;
+	};
 	const lines = [
 		`# Comparação A/B — \`${comparison.branch}\``,
 		"",
 		`**A:** ${labelOf(a)} · **B:** ${labelOf(b)}`,
 		...(shaText ? [shaText] : []),
-		...(nonCommitDivergences.length > 0
+		...(comparison.incomparabilities.length > 0
 			? [
-					`⚠️ **Runs não comparáveis:** ${nonCommitDivergences
-						.map((item) => item.label)
-						.join(
-							", ",
-						)} divergente(s) — o delta pode vir do motor/config/modelo, não da variante.`,
+					"⚠️ **Runs não comparáveis** — campos divergentes (o delta pode vir do motor/config/modelo, não da variante):",
+					...comparison.incomparabilities.map(
+						(item) =>
+							`- \`${item.key}\` (${item.label}): A \`${divergenceValue(item.a)}\` ↔ B \`${divergenceValue(item.b)}\``,
+					),
 				]
 			: []),
 		"",

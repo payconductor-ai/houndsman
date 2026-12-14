@@ -27,19 +27,21 @@ Os dois modos produzem os mesmos artefatos, usam o mesmo staging e o mesmo ciclo
 `houndsman hunt` usa o mesmo `prepare`/`finalize`, mas cada watchdog roda headless. Para não
 trocar profundidade por velocidade:
 
-- o **`general` roda em três papéis separados** (sessões distintas): (1) **fluxo** — caça
-  achados sem devolver `checks`/`rules`; (2) **bookkeeping** — tarefa estreita, só vereditos
-  com `at` comprovado; (3) **adversarial** — sessão nova, com os achados já cobertos como
-  contexto, atacando as cinco classes (credencial/estado, capacidade, identificador,
-  idempotência, contrato). Antes, um único JSON de 60 KB misturava tudo e o revisor entregava
-  poucos achados com checklist “ok” sem lastro;
+- o **`general` separa os papéis** (sessões distintas): (1) **fluxo** — caça achados sem
+  devolver `checks`/`rules`; (2) **bookkeeping** — tarefa estreita, só vereditos com `at`
+  comprovado, quando há itens/regras esperados ou problema de cobertura; (3) **adversarial** —
+  sessão nova, com os achados já cobertos como contexto, atacando as cinco classes
+  (credencial/estado, capacidade, identificador, idempotência, contrato). Antes, um único JSON
+  de 60 KB misturava tudo e o revisor entregava poucos achados com checklist “ok” sem lastro;
 - nos demais watchdogs, o prompt exige **uma verificação por fluxo/invariante** (`checks`:
   `ok`/`gap`/`n/a` + `arquivo:linha`) e **uma por regra numerada** (`rules`);
 - **`n/a` não é cobertura**: só conta como verificado o `ok`/`gap` cujo `at` resolve para um
   arquivo existente e uma linha dentro dele (e, quando o arquivo não está na raiz, não conta);
-- se a primeira resposta não cobrir o checklist, o harness **retoma a sessão** (`--resume`) e
-  pede só os vereditos pendentes; os achados das passadas são **unidos** (dedupe por
-  arquivo+linha+regra, maior severidade vence);
+- a segunda passada só dispara quando a lacuna é **material** (cobertura sempre conta; itens de
+  intenção e regras são avaliados separadamente e exigem ≥2 faltantes na categoria ou ≥10%
+  dela); quando dispara, o harness **retoma a sessão** (`--resume`) e pede só os vereditos
+  pendentes; os achados das passadas são **unidos** (dedupe por arquivo+linha+regra, maior
+  severidade vence);
 - o modelo de intenção é congelado por `(repo, branch, headSha)` e reutilizado entre
   variantes/runs (salvo `--refresh-intent`); o `general` não sobrescreve o intent no meio da
   run — os briefs/checklist já derivaram do vigente;
@@ -52,9 +54,11 @@ trocar profundidade por velocidade:
   exploração inteira; e o system prompt do harness prioriza profundidade sobre economia de
   tool calls;
 - `hunt-report.json` traz `rules`/`checks { expected, verified, missing, notApplicable, gaps }`,
-  `coverage` (`reviewed`/`skipped`/`undeclared`), o custo de cada passada extra (`checklist`,
-  `secondOpinion`) e a decisão sobre o modelo de intenção por watchdog. Desligue com
-  `--no-checklist`/`--no-second-opinion` (ou `hunt.checklist`/`hunt.secondOpinion: false`).
+  `coverage` (`reviewed`/`skipped`/`undeclared`), o custo/turnos/achados adicionados de cada
+  passada extra (`checklist.{costUsd,numTurns,findingsAdded}`,
+  `secondOpinion.{costUsd,numTurns,findings}`) e a decisão sobre o modelo de intenção por
+  watchdog. Desligue com `--no-checklist`/`--no-second-opinion` (ou
+  `hunt.checklist`/`hunt.secondOpinion: false`).
 
 ### Golden set — medir em vez de contar
 
@@ -353,14 +357,22 @@ houndsman --pr 456 --variant otimizado --finalize
 
 houndsman compare --branch <head> --a baseline --b otimizado
 houndsman compare --list --branch <head>         # ver as runs e contagens
+houndsman compare --stability --branch <head>    # N repetições: X/N, churn, flip, famílias
 ```
 
 - `--variant <label>` vale para o comando default, `hunt`, `context`, `status`,
   `findings` e `verify`; use o mesmo rótulo em todas as etapas.
 - Repetir a **mesma** variante: `--full` re-revisa o commit; para um teste realmente
   limpo, use um rótulo novo.
-- `compare` avisa quando commit/config/brief/modelo/intent/checklist divergem (runs não
-  comparáveis, a partir de `manifest.json#metadata`);
+- `compare` lista os campos divergentes (`campo: A ↔ B`, a partir de `manifest.json#metadata`)
+  e avisa quando commit/config/brief/plano de IA/modelo/intent/checklist divergem (runs não
+  comparáveis); `briefsHash` ignora o plano de IA e o caminho do staging, e `aiPlanHash`
+  separa o plano. Os planos de brief por IA são cacheados por entrada (`--refresh-ai-plans`
+  regenera).
+- `compare --stability [--variant]` resume N repetições finalizadas da branch (presença X/N,
+  núcleo estável, churn, flip de severidade e famílias cross-file; runs em andamento são
+  ignoradas); o agrupamento visual de família (mesma regra/causa em arquivos diferentes, com
+  locais) não funde findings na triagem.
 - `compare` grava `compare-<a>--<b>.md|.json` na run B (aparece nos artefatos da UI) e
   mostra achados novos/sumidos, mudança de severidade, cobertura, tempo e tokens.
 - Sem rótulo, a run principal continua sendo a da branch (o `compare` assume A = principal

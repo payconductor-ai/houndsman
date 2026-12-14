@@ -9,11 +9,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineHoundsmanConfig } from "../core/config";
 import {
+	aiPlanHashOf,
+	briefsHashOf,
 	buildRunMetadata,
 	configHashOf,
 	expectedChecklistHash,
 	runDivergences,
 	stableStringify,
+	stripAiPlanSection,
 } from "../core/run-metadata";
 import type { ReviewRecord } from "../core/storage/types";
 import { ReviewWorkArea } from "../core/storage/work-area";
@@ -87,10 +90,12 @@ describe("run-metadata", () => {
 		const first = buildRunMetadata({
 			config: configWith(),
 			briefs,
+			aiPlanHash: "plan-a",
 			business,
 			model: "deepseek/flash",
 		});
 		expect(first.briefsHash).toBeDefined();
+		expect(first.aiPlanHash).toBe("plan-a");
 		expect(first.businessHash).toBeDefined();
 		expect(first.expectedHash).toBeDefined();
 		const second = buildRunMetadata({
@@ -101,14 +106,51 @@ describe("run-metadata", () => {
 		expect(second.businessHash).toBe(first.businessHash);
 		expect(second.expectedHash).toBe(first.expectedHash);
 		expect(second.model).toBe("deepseek/flash");
+		// Plano de IA é hash explícito da run (não herda do manifesto anterior).
+		expect(second.aiPlanHash).toBeUndefined();
 	});
 
-	test("runDivergences acusa commit, core, config, brief, intent, checklist, modelo e params", () => {
+	test("briefsHash ignora o plano de IA; aiPlanHash separa o plano", () => {
+		const base =
+			"# Brief\n\n## Objetivo\n\nX\n\n## Regras (por severidade)\n\n- 1. **attention** — Evitar any.\n";
+		const withPlan = [
+			"# Brief",
+			"",
+			"## Objetivo",
+			"",
+			"X",
+			"",
+			"## Plano de revisão (IA) — sugestão",
+			"",
+			"- Foco A",
+			"",
+			"## Regras (por severidade)",
+			"",
+			"- 1. **attention** — Evitar any.",
+			"",
+		].join("\n");
+		expect(stripAiPlanSection(withPlan)).toBe(base);
+		expect(briefsHashOf({ alpha: withPlan })).toBe(briefsHashOf({ alpha: base }));
+		expect(aiPlanHashOf({ alpha: { focus: ["A"] } })).not.toBe(
+			aiPlanHashOf({ alpha: { focus: ["B"] } }),
+		);
+		expect(aiPlanHashOf({ alpha: { focus: ["A"] } })).toBe(
+			aiPlanHashOf({ alpha: { focus: ["A"] } }),
+		);
+		const staged = (id: string) =>
+			`${base}\n> staging \`C:\\tmp\\work\\${id}\\business-summary.json\` (versão canônica)\n`;
+		expect(briefsHashOf({ alpha: staged("review-a") })).toBe(
+			briefsHashOf({ alpha: staged("review-b") }),
+		);
+	});
+
+	test("runDivergences acusa commit, core, config, brief, aiPlan, intent, checklist, modelo e params", () => {
 		const metadata = {
 			version: 1 as const,
 			coreVersion: "0.25.0",
 			configHash: "cfg-a",
 			briefsHash: "briefs-a",
+			aiPlanHash: "plan-a",
 			businessHash: "intent-a",
 			expectedHash: "expected-a",
 			aiParamsHash: "params-a",
@@ -125,14 +167,23 @@ describe("run-metadata", () => {
 					coreVersion: "0.26.0",
 					configHash: "cfg-b",
 					briefsHash: "briefs-b",
+					aiPlanHash: "plan-b",
 					businessHash: "intent-b",
 					expectedHash: "expected-b",
 					aiParamsHash: "params-b",
 				},
 			},
 		);
+		// Plano presente de um lado e ausente do outro também diverge.
+		expect(
+			runDivergences(
+				{ metadata },
+				{ metadata: { ...metadata, aiPlanHash: undefined } },
+			).map((item) => item.key),
+		).toEqual(["aiPlanHash"]);
 		expect(new Set(divergences.map((item) => item.field))).toEqual(
 			new Set([
+				"aiPlan",
 				"briefs",
 				"checklist",
 				"commit",
@@ -142,6 +193,9 @@ describe("run-metadata", () => {
 				"model",
 				"params",
 			]),
+		);
+		expect(divergences.find((item) => item.field === "aiPlan")?.key).toBe(
+			"aiPlanHash",
 		);
 	});
 });

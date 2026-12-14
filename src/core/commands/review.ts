@@ -53,6 +53,7 @@ export function parseReviewArgs(args: string[]): ReviewOptions {
 	if (parser.has("--no-ai")) opts.noAi = true;
 	if (parser.has("--no-ai-briefs")) opts.noAiBriefs = true;
 	if (parser.has("--refresh-intent")) opts.refreshIntent = true;
+	if (parser.has("--refresh-ai-plans")) opts.refreshAiPlans = true;
 
 	return opts;
 }

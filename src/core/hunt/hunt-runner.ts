@@ -49,6 +49,7 @@ import {
 	type CheckCoverage,
 	chooseBusinessSummary,
 	expectedReviewItems,
+	isMaterialGap,
 	mergeChecks,
 	mergeFindings,
 	mergeRuleChecks,
@@ -138,6 +139,8 @@ export type HuntWatchdogResult = {
 		undeclared?: number;
 		costUsd: number;
 		numTurns: number;
+		/** Findings novos trazidos pelas passadas de checklist. */
+		findingsAdded: number;
 	};
 	/** Resultado da passada adversarial do `general` (com custo marginal). */
 	secondOpinion?: {
@@ -483,54 +486,66 @@ export class HuntRunner {
 		let coverage = coverageOf(brief, report);
 
 		let checklist: HuntWatchdogResult["checklist"];
-		if (isGeneral && this.options.checklist !== false) {
+		if (
+			isGeneral &&
+			this.options.checklist !== false &&
+			(expected.length + expectedRules.length > 0 ||
+				coverage.undeclared > 0 ||
+				coverage.skippedOverCap)
+		) {
 			// Bookkeeping do revisor de fluxo: sessão nova, tarefa estreita e
 			// barata (só vereditos com `at` comprovado).
 			const costBefore = accumulated.costUsd ?? 0;
 			const turnsBefore = accumulated.numTurns ?? 0;
-			this.emit({
-				type: "checklist",
-				watchdogId,
-				missing: expected.length,
-				missingRules: expectedRules.length,
-				status: "start",
-			});
-			const verdicts = await this.executePass(
-				watchdogId,
-				renderBookkeepingPrompt({
-					projectName: this.options.projectName,
+			const findingsBeforeChecklist = report.findings.length;
+			let bookkeepingOk = true;
+			if (expected.length + expectedRules.length > 0) {
+				this.emit({
+					type: "checklist",
 					watchdogId,
-					brief,
-					items: expected,
-					ruleIds: expectedRules.map((rule) => rule.id),
-				}),
-				{ maxTurns: budgetFor("checklist") },
-			);
-			mergeMetrics(accumulated, verdicts.metrics);
-			attempts += verdicts.attempts;
-			if (verdicts.ok) {
-				// Só vereditos: achados desta passada seriam ruído de uma tarefa
-				// que não foi pedida (o prompt manda `findings: []`).
-				checks = mergeChecks(checks, verdicts.checks);
-				ruleChecks = mergeRuleChecks(ruleChecks, verdicts.ruleChecks);
+					missing: expected.length,
+					missingRules: expectedRules.length,
+					status: "start",
+				});
+				const verdicts = await this.executePass(
+					watchdogId,
+					renderBookkeepingPrompt({
+						projectName: this.options.projectName,
+						watchdogId,
+						brief,
+						items: expected,
+						ruleIds: expectedRules.map((rule) => rule.id),
+					}),
+					{ maxTurns: budgetFor("checklist") },
+				);
+				mergeMetrics(accumulated, verdicts.metrics);
+				attempts += verdicts.attempts;
+				bookkeepingOk = verdicts.ok;
+				if (verdicts.ok) {
+					// Só vereditos: achados desta passada seriam ruído de uma tarefa
+					// que não foi pedida (o prompt manda `findings: []`).
+					checks = mergeChecks(checks, verdicts.checks);
+					ruleChecks = mergeRuleChecks(ruleChecks, verdicts.ruleChecks);
+				}
+				checklist = {
+					status: verdicts.ok ? "done" : "failed",
+					missing: missingReviewItems(expected, checks).length,
+					missingRules: missingRuleChecks(expectedRules, ruleChecks).length,
+					undeclared: coverage.undeclared,
+					costUsd: (accumulated.costUsd ?? 0) - costBefore,
+					numTurns: (accumulated.numTurns ?? 0) - turnsBefore,
+					findingsAdded: report.findings.length - findingsBeforeChecklist,
+				};
+				this.emit({
+					type: "checklist",
+					watchdogId,
+					missing: checklist.missing,
+					missingRules: checklist.missingRules,
+					undeclared: coverage.undeclared,
+					status: verdicts.ok ? "done" : "failed",
+					error: verdicts.ok ? undefined : verdicts.error,
+				});
 			}
-			checklist = {
-				status: verdicts.ok ? "done" : "failed",
-				missing: missingReviewItems(expected, checks).length,
-				missingRules: missingRuleChecks(expectedRules, ruleChecks).length,
-				undeclared: coverage.undeclared,
-				costUsd: (accumulated.costUsd ?? 0) - costBefore,
-				numTurns: (accumulated.numTurns ?? 0) - turnsBefore,
-			};
-			this.emit({
-				type: "checklist",
-				watchdogId,
-				missing: checklist.missing,
-				missingRules: checklist.missingRules,
-				undeclared: coverage.undeclared,
-				status: verdicts.ok ? "done" : "failed",
-				error: verdicts.ok ? undefined : verdicts.error,
-			});
 
 			// Cobertura do `general`: arquivos sem declaração **ou** `skipped` acima
 			// do teto (a passada recebe a lista e decide se revisa ou justifica).
@@ -572,7 +587,7 @@ export class HuntRunner {
 				coverage = coverageOf(brief, report);
 				checklist = {
 					status:
-						verdicts.ok && coveragePass.ok && coverage.undeclared === 0
+						bookkeepingOk && coveragePass.ok && coverage.undeclared === 0
 							? "done"
 							: "failed",
 					missing: missingReviewItems(expected, checks).length,
@@ -580,6 +595,7 @@ export class HuntRunner {
 					undeclared: coverage.undeclared,
 					costUsd: (accumulated.costUsd ?? 0) - costBefore,
 					numTurns: (accumulated.numTurns ?? 0) - turnsBefore,
+					findingsAdded: report.findings.length - findingsBeforeChecklist,
 				};
 				this.emit({
 					type: "checklist",
@@ -595,16 +611,17 @@ export class HuntRunner {
 
 		const missing = missingReviewItems(expected, checks);
 		const missingRules = missingRuleChecks(expectedRules, ruleChecks);
-		if (
-			!isGeneral &&
-			this.options.checklist !== false &&
-			(missing.length > 0 ||
-				missingRules.length > 0 ||
-				coverage.undeclared > 0 ||
-				coverage.skippedOverCap)
-		) {
+		const materialGap = isMaterialGap({
+			missingItems: missing.length,
+			missingRules: missingRules.length,
+			expectedItems: expected.length,
+			expectedRules: expectedRules.length,
+			coverageIssue: coverage.undeclared > 0 || coverage.skippedOverCap,
+		});
+		if (!isGeneral && this.options.checklist !== false && materialGap) {
 			const costBefore = accumulated.costUsd ?? 0;
 			const turnsBefore = accumulated.numTurns ?? 0;
+			const findingsBeforeChecklist = report.findings.length;
 			this.emit({
 				type: "checklist",
 				watchdogId,
@@ -670,6 +687,7 @@ export class HuntRunner {
 				undeclared: coverage.undeclared,
 				costUsd: (accumulated.costUsd ?? 0) - costBefore,
 				numTurns: (accumulated.numTurns ?? 0) - turnsBefore,
+				findingsAdded: report.findings.length - findingsBeforeChecklist,
 			};
 		}
 

@@ -42,6 +42,7 @@ projeto **autocontida**), carregada em runtime.
 | `bun run houndsman -- findings <sub>` | Triagem/correção dos findings (`list`/`set`/`done`/`sync`/`batch`/`verify`/...) |
 | `bun run houndsman -- compare --list` | Lista runs/variantes da branch (A/B) |
 | `bun run houndsman -- compare --a <x> --b <y>` | Compara duas variantes da mesma branch |
+| `bun run houndsman -- compare --stability` | Estabilidade das repetições da branch (X/N, churn, flip, famílias) |
 | `bun run houndsman -- golden <arquivo>` | Avalia runs contra um golden set (recall/precisão) |
 | `bun run houndsman -- hunt [--pr <n>]` | Harness local: prepare → watchdogs via maki → finalize (opcional) |
 | `bun run houndsman -- hunt install` | Baixa o maki fixado para `<HOUNDSMAN_HOME>/tools/maki` |
@@ -77,6 +78,7 @@ src/
 │   │                        # WorktreeManager, PrResolver
 │   ├── renderers/           # BriefRenderer, ResumeRenderer, ManifestWriter
 │   ├── compare.ts           # comparação A/B entre duas runs (funções puras), presenters
+│   ├── stability.ts         # estabilidade de N repetições (X/N, churn, flip, famílias)
 │   ├── golden.ts            # avaliação recall/precisão contra defeitos congelados (puro)
 │   ├── run-metadata.ts      # hashes de comparabilidade (config/brief/intent/checklist)
 │   ├── config.ts            # contrato HoundsmanConfig + defineHoundsmanConfig
@@ -219,20 +221,24 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   continua canônica para agentes externos; `houndsman hunt` é o caminho CLI via maki. Ambos
   usam o mesmo `prepare`/`finalize` e o mesmo schema de findings. Nada em `setup`/`update`
   pode passar a exigir o maki.
-- **`hunt` revisa por checklist de intenção e regras.** O `general` roda em três sessões:
+- **`hunt` revisa por checklist de intenção e regras.** O `general` separa os papéis:
   **fluxo** (só achados, sem `checks`/`rules`/`businessSummary`), **bookkeeping** (vereditos
-  com `at` comprovado) e **adversarial** (sessão nova, com os achados já cobertos). Cada
-  fluxo/invariante do brief precisa de um item em `checks` e cada regra numerada de um item em
-  `rules`; nos domínios, o runner retoma a **mesma sessão** (`--resume`) para cobrir pendências
-  e **une** os findings das passadas (nunca perde achado da primeira). O `at` de um veredito
-  só conta como prova se o arquivo existe na raiz e a linha cabe nele; `n/a` é veredito, não
-  cobertura. O pré-passe de intenção reutiliza o modelo do commit (salvo `--refresh-intent`) e
-  o `general` não sobrescreve o intent no meio da run. Cada passada recebe `--max-turns`
-  derivado do brief/arquivos (`budgetExceeded` no `hunt-report.json`), e as chamadas
-  estruturadas de `AiClient` usam `temperature: 0` por default (respeitando o provider). O
-  `result` do maki concatena todos os turnos: o parser extrai o **último** JSON válido. Cada
-  passada extra registra custo marginal (`checklist.costUsd`, `secondOpinion.costUsd`) no
-  `hunt-report.json`.
+  com `at` comprovado, só quando há itens/regras esperados ou problema de cobertura) e
+  **adversarial** (sessão nova, com os achados já cobertos). Cada fluxo/invariante do brief
+  precisa de um item em `checks` e cada regra numerada de um item em `rules`; nos domínios, o
+  runner retoma a **mesma sessão** (`--resume`) para cobrir pendências e **une** os findings
+  das passadas (nunca perde achado da primeira). A segunda passada só dispara quando a lacuna
+  é **material** (`isMaterialGap`: cobertura sempre conta; itens de intenção e regras são
+  avaliados separadamente e exigem ≥2 faltantes na categoria ou ≥10% dela). O `at` de um
+  veredito só conta como prova se o arquivo existe na
+  raiz e a linha cabe nele; `n/a` é veredito, não cobertura. O pré-passe de intenção reutiliza
+  o modelo do commit (salvo `--refresh-intent`) e o `general` não sobrescreve o intent no meio
+  da run. Cada passada recebe `--max-turns` derivado do brief/arquivos (`budgetExceeded` no
+  `hunt-report.json`), e as chamadas estruturadas de `AiClient` usam `temperature: 0` por
+  default (respeitando o provider). O `result` do maki concatena todos os turnos: o parser
+  extrai o **último** JSON válido. O `hunt-report.json` registra por passada extra custo,
+  turnos e achados adicionados (`checklist.findingsAdded`/`costUsd`/`numTurns`,
+  `secondOpinion.findings`/`costUsd`/`numTurns`).
 - **Golden set é o instrumento de comparação.** `houndsman golden <arquivo>` avalia runs
   contra defeitos congelados (`id`/`file`/`line`/`tolerance`/`match`/`severity`) e devolve
   recall/precisão. Múltiplas runs/repetições geram resumo de repetibilidade (média ± desvio,
@@ -240,9 +246,19 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   profundidade: sem golden, ajuste de prompt é opinião. O arquivo é dados do consumidor; o
   motor só conhece o formato.
 - **Metadados de execução tornam o A/B comparável.** O `manifest.json` grava `metadata`
-  (`coreVersion`, `configHash`, `briefsHash`, `businessHash`, `expectedHash`, `aiParamsHash`,
-  `model`). O `compare` marca as runs como não comparáveis quando commit/config/brief/modelo/
-  intent/checklist/parâmetros divergem — sem isso o delta mistura motor e variante.
+  (`coreVersion`, `configHash`, `briefsHash`, `aiPlanHash`, `businessHash`, `expectedHash`,
+  `aiParamsHash`, `model`). `briefsHash` ignora a seção de plano de IA e o caminho absoluto do
+  staging (muda por variante); `aiPlanHash` é o hash dos planos efetivos. O `compare` lista
+  explicitamente os campos divergentes (`campo: A ↔ B`) e marca as runs como não comparáveis
+  quando commit/config/brief/plano de IA/modelo/intent/checklist/parâmetros divergem — sem
+  isso o delta mistura motor e variante. `compare --stability [--variant]` resume N repetições
+  finalizadas da branch (presença X/N, núcleo estável, churn, flip de severidade e famílias
+  cross-file); runs em andamento são ignoradas.
+- **Planos de brief por IA são cacheáveis e determinísticos.** O plano de cada watchdog é
+  reutilizado por `(repo, headSha, configHash, aiParamsHash, coreVersion, hash de instruções +
+  prompt + modelo efetivo do watchdog)` salvo `--refresh-ai-plans`; `ai-briefs.json` e
+  `enrichAll` ordenam chaves para o artefato não divergir por ordem de conclusão concorrente.
+  O cache é fail-open: entrada diferente regenera só aquele watchdog.
 - **IA do fluxo normal é opcional e falha-aberto.** Sem `HOUNDSMAN_DEEP_SEEK_API_KEY`
   (ou com `--no-ai`), briefs/contexto/classificação/verify seguem sem rede.
 - **Saída estruturada é recuperável, o schema é tolerante.** JSON truncado/prosa em volta não
@@ -322,7 +338,9 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
 - **Paráfrase entre watchdogs não é mesclada automaticamente.** O mesmo trecho pode abrigar
   assuntos distintos (um achado de testabilidade e um bug na mesma linha colapsam sob
   qualquer limiar de similaridade textual). `nearbyDuplicateGroups` só **avisa** no
-  `--finalize`; a consolidação é decisão humana na triagem.
+  `--finalize`; `compare`/`compare --stability` agrupam visualmente a mesma regra/causa em
+  arquivos diferentes (“família”) com a lista de locais, **sem** fundir findings no storage
+  nem na triagem.
 - **Âncora não é equivalência.** No `compare` A/B, o mesmo trecho ancorado só casa como
   “provável” com vocabulário compatível na descrição (ou mesma regra). Casamento é sinal
   para conferir no código, nunca veredito.

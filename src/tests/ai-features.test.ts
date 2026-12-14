@@ -113,6 +113,35 @@ describe("AiBriefEnricher", () => {
 		expect(renderBrief(alpha, base)).not.toContain("Plano de revisão (IA)");
 	});
 
+	test("enrichAll devolve planos em ordem determinística (mesmo com conclusão fora de ordem)", async () => {
+		const provider = new FakeModelProvider(async (request) => {
+			if (request.prompt.includes("(beta)")) {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			return { focus: [], questions: [], risks: [], logic: [], domain: [] };
+		});
+		const enricher = new AiBriefEnricher(new AiClient({ project, provider }));
+		const plans = await enricher.enrichAll([
+			{
+				watchdogId: "beta",
+				name: "Beta",
+				description: "b",
+				scope: "src/beta",
+				rules: alpha.rules,
+				files: [],
+			},
+			{
+				watchdogId: "alpha",
+				name: "Alpha",
+				description: "a",
+				scope: "src/alpha",
+				rules: alpha.rules,
+				files: [],
+			},
+		]);
+		expect([...plans.keys()]).toEqual(["alpha", "beta"]);
+	});
+
 	test("prompt e render incluem lógica e domínio", () => {
 		expect(briefInstructions()).toContain("PISO");
 		const prompt = briefPrompt({

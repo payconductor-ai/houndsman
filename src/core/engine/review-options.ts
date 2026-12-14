@@ -32,6 +32,8 @@ export type ReviewOptions = {
 	noAiBriefs: boolean;
 	/** Ignora o intent congelado do commit e reconstrói o modelo de intenção. */
 	refreshIntent: boolean;
+	/** Ignora os planos de brief em cache e regenera via IA. */
+	refreshAiPlans: boolean;
 	/** PR de origem (resolvida via `--pr`). */
 	pr?: number;
 	/** Worktree informado via flag (`--worktree`). */
@@ -55,5 +57,6 @@ export function defaultOptions(): ReviewOptions {
 		noAi: false,
 		noAiBriefs: false,
 		refreshIntent: false,
+		refreshAiPlans: false,
 	};
 }

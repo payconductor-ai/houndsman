@@ -153,6 +153,26 @@ describe("cache do modelo de intenção", () => {
 			});
 			expect(thirdProvider.calls).toBe(1);
 			expect(third.messages.join("\n")).not.toContain("reutilizada");
+
+			// Intent de outra config (outras regras/escopo) não é cache válido.
+			for (const review of db.listReviews(repo.key)) {
+				const manifest = db.readArtifact(review.id, "manifest.json");
+				if (!manifest) continue;
+				const parsedManifest = JSON.parse(manifest.content) as {
+					metadata?: { configHash?: string };
+				};
+				if (!parsedManifest.metadata) continue;
+				parsedManifest.metadata.configHash = "outra-config";
+				db.writeArtifact(review.id, {
+					name: "manifest.json",
+					kind: "manifest",
+					content: `${JSON.stringify(parsedManifest, null, 2)}\n`,
+				});
+			}
+			const fourthProvider = new FakeModelProvider(() => businessOutput);
+			const fourth = await prepareVariant("d", fourthProvider);
+			expect(fourthProvider.calls).toBe(1);
+			expect(fourth.messages.join("\n")).not.toContain("reutilizada");
 		} finally {
 			process.chdir(originalCwd);
 			if (originalHome === undefined) delete process.env.HOUNDSMAN_HOME;

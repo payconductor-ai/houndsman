@@ -15,6 +15,13 @@ import {
 } from "../compare";
 import { currentBranch } from "../pr-context";
 import type { RunMetadata } from "../run-metadata";
+import { isActiveRunStatus } from "../run-status";
+import {
+	buildStability,
+	renderStabilityReport,
+	type StabilityReport,
+	stabilityToJson,
+} from "../stability";
 import type { RepoIdentity, ReviewRecord, StorageProvider } from "../storage/types";
 import type { Severity } from "../types";
 
@@ -242,6 +249,88 @@ export function runCompare(
 		json,
 		a,
 		b,
+		artifacts: { markdown: `${base}.md`, json: `${base}.json` },
+	};
+}
+
+/** Seleção do conjunto de repetições para o relatório de estabilidade. */
+export type StabilityOptions = {
+	/** Branch alvo (default: a atual). */
+	branch?: string;
+	/** Restringe a uma variante. */
+	variant?: string;
+};
+
+/** Resultado do modo `compare --stability` (N runs). */
+export type StabilityResult = {
+	branch: string;
+	report: StabilityReport;
+	markdown: string;
+	json: string;
+	runs: ReviewRecord[];
+	artifacts: { markdown: string; json: string };
+};
+
+/**
+ * Constrói o relatório de estabilidade de todas as repetições da branch
+ * (ou de uma variante) e grava os artefatos na run mais recente.
+ */
+export function runStability(
+	storage: StorageProvider,
+	repo: RepoIdentity,
+	options: StabilityOptions = {},
+): StabilityResult {
+	const branch = options.branch ?? currentBranch();
+	const variant = options.variant?.trim();
+	const matching = storage
+		.listReviews(repo.key)
+		.filter(
+			(review) =>
+				review.branch === branch && (!variant || review.variant === variant),
+		);
+	// Run em andamento não é repetição concluída: incluir findings parciais
+	// transformaria todo cluster em churn falso.
+	const selected = matching
+		.filter((review) => !isActiveRunStatus(review.status))
+		.sort(
+			(left, right) =>
+				left.createdAt.localeCompare(right.createdAt) ||
+				left.updatedAt.localeCompare(right.updatedAt),
+		);
+	if (selected.length === 0) {
+		const active = matching.filter((review) =>
+			isActiveRunStatus(review.status),
+		).length;
+		throw new Error(
+			`Nenhuma revisão finalizada para '${branch}'${variant ? ` (variante '${variant}')` : ""}${active > 0 ? ` — ${active} run(s) em andamento ignorada(s)` : ""}.`,
+		);
+	}
+	const snapshots = selected.map((review) =>
+		snapshotOf(storage, review, review.variant?.trim() || review.slug || "principal"),
+	);
+	const report = buildStability(branch, snapshots);
+	const markdown = renderStabilityReport(report);
+	const json = stabilityToJson(report);
+	const target = [...selected].sort((left, right) =>
+		right.updatedAt.localeCompare(left.updatedAt),
+	)[0] as ReviewRecord;
+	const base = `stability-${target.slug}`;
+	storage.writeArtifact(target.id, {
+		name: `${base}.md`,
+		kind: "compare",
+		content: markdown,
+	});
+	storage.writeArtifact(target.id, {
+		name: `${base}.json`,
+		kind: "compare",
+		content: json,
+	});
+	return {
+		branch,
+		report,
+		markdown,
+		json,
+		runs: selected,
 		artifacts: { markdown: `${base}.md`, json: `${base}.json` },
 	};
 }

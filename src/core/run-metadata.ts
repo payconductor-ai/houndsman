@@ -27,6 +27,8 @@ export type RunMetadata = {
 	configHash: string;
 	/** Hash dos briefs renderizados (prompt/escopo/regras entregues). */
 	briefsHash?: string;
+	/** Hash do plano de IA dos briefs (`ai-briefs.json`), separado do prompt base. */
+	aiPlanHash?: string;
 	/** Hash do modelo de intenção efetivo (`business-summary.json`). */
 	businessHash?: string;
 	/** Hash da lista esperada de checklist/regras (denominador estável). */
@@ -42,6 +44,7 @@ export type RunDivergenceField =
 	| "core"
 	| "config"
 	| "briefs"
+	| "aiPlan"
 	| "intent"
 	| "checklist"
 	| "model"
@@ -50,6 +53,8 @@ export type RunDivergenceField =
 /** Divergência que impede comparar A/B com segurança. */
 export type RunDivergence = {
 	field: RunDivergenceField;
+	/** Nome do campo/hash no manifesto (ex.: `briefsHash`, `aiPlanHash`). */
+	key: string;
 	label: string;
 	a?: string;
 	b?: string;
@@ -125,15 +130,41 @@ export function aiParamsHashOf(config: HoundsmanConfig): string {
 	);
 }
 
-/** Hash dos briefs (id + conteúdo, ordem estável). */
+/** Remove a seção de plano de IA do brief (o prompt determinístico é a base). */
+export function stripAiPlanSection(content: string): string {
+	const lines = content.split(/\r?\n/);
+	const start = lines.findIndex((line) => /^##\s+Plano de revisão \(IA\)/i.test(line));
+	if (start < 0) return content;
+	let end = start + 1;
+	while (end < lines.length && !/^##\s+/.test(lines[end] ?? "")) end++;
+	return [...lines.slice(0, start), ...lines.slice(end)].join("\n");
+}
+
+/**
+ * Normaliza o brief para hash: sem plano de IA e sem caminho absoluto do
+ * staging (muda por review/variante e não altera o prompt lógico).
+ */
+function normalizeBriefForHash(content: string): string {
+	return stripAiPlanSection(content).replace(
+		/`(?:[A-Za-z]:[\\/]|\/)[^`\r\n]*[\\/]work[\\/][^`\r\n]*`/g,
+		"`<staging>`",
+	);
+}
+
+/** Hash dos briefs determinísticos (sem o plano de IA), ordem estável. */
 export function briefsHashOf(briefs: Readonly<Record<string, string>>): string {
 	return hashKey(
 		stableStringify(
 			Object.keys(briefs)
 				.sort()
-				.map((id) => [id, hashKey(briefs[id] ?? "")]),
+				.map((id) => [id, hashKey(normalizeBriefForHash(briefs[id] ?? ""))]),
 		),
 	);
+}
+
+/** Hash canônico dos planos de brief por watchdog. */
+export function aiPlanHashOf(plans: unknown): string {
+	return hashKey(stableStringify(plans));
 }
 
 /** Hash do modelo de intenção efetivo. */
@@ -165,6 +196,7 @@ export function expectedChecklistHash(
 export function buildRunMetadata(input: {
 	config: HoundsmanConfig;
 	briefs?: Readonly<Record<string, string>>;
+	aiPlanHash?: string;
 	business?: BusinessSummary | null;
 	model?: string;
 	previous?: RunMetadata | null;
@@ -187,6 +219,7 @@ export function buildRunMetadata(input: {
 		coreVersion: CORE_VERSION,
 		configHash: configHashOf(input.config),
 		...(briefsHash ? { briefsHash } : {}),
+		...(input.aiPlanHash ? { aiPlanHash: input.aiPlanHash } : {}),
 		...(businessHash ? { businessHash } : {}),
 		...(expectedHash ? { expectedHash } : {}),
 		aiParamsHash: aiParamsHashOf(input.config),
@@ -204,30 +237,70 @@ export function runDivergences(a: RunIdentity, b: RunIdentity): RunDivergence[] 
 	const divergences: RunDivergence[] = [];
 	const push = (
 		field: RunDivergenceField,
+		key: string,
 		label: string,
 		left: string | undefined,
 		right: string | undefined,
 	): void => {
 		if (!left || !right || left === right) return;
-		divergences.push({ field, label, a: left, b: right });
+		divergences.push({ field, key, label, a: left, b: right });
 	};
 	if (
 		a.headSha &&
 		b.headSha &&
 		a.headSha.slice(0, 7).toLowerCase() !== b.headSha.slice(0, 7).toLowerCase()
 	) {
-		push("commit", "commit revisado", a.headSha, b.headSha);
+		push("commit", "commit", "commit revisado", a.headSha, b.headSha);
 	}
-	push("model", "modelo", a.model ?? a.metadata?.model, b.model ?? b.metadata?.model);
+	push(
+		"model",
+		"model",
+		"modelo",
+		a.model ?? a.metadata?.model,
+		b.model ?? b.metadata?.model,
+	);
 	const ma = a.metadata;
 	const mb = b.metadata;
 	if (ma && mb) {
-		push("core", "versão do core", ma.coreVersion, mb.coreVersion);
-		push("config", "config/regras", ma.configHash, mb.configHash);
-		push("briefs", "brief/prompt", ma.briefsHash, mb.briefsHash);
-		push("intent", "modelo de intenção", ma.businessHash, mb.businessHash);
-		push("checklist", "checklist esperado", ma.expectedHash, mb.expectedHash);
-		push("params", "parâmetros de IA", ma.aiParamsHash, mb.aiParamsHash);
+		push("core", "coreVersion", "versão do core", ma.coreVersion, mb.coreVersion);
+		push("config", "configHash", "config/regras", ma.configHash, mb.configHash);
+		push(
+			"briefs",
+			"briefsHash",
+			"brief determinístico",
+			ma.briefsHash,
+			mb.briefsHash,
+		);
+		if (ma.aiPlanHash !== mb.aiPlanHash && (ma.aiPlanHash || mb.aiPlanHash)) {
+			divergences.push({
+				field: "aiPlan",
+				key: "aiPlanHash",
+				label: "plano de IA",
+				a: ma.aiPlanHash ?? "(sem plano)",
+				b: mb.aiPlanHash ?? "(sem plano)",
+			});
+		}
+		push(
+			"intent",
+			"businessHash",
+			"modelo de intenção",
+			ma.businessHash,
+			mb.businessHash,
+		);
+		push(
+			"checklist",
+			"expectedHash",
+			"checklist esperado",
+			ma.expectedHash,
+			mb.expectedHash,
+		);
+		push(
+			"params",
+			"aiParamsHash",
+			"parâmetros de IA",
+			ma.aiParamsHash,
+			mb.aiParamsHash,
+		);
 	}
 	return divergences;
 }

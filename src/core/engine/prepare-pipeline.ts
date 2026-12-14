@@ -16,7 +16,9 @@ import { AiClassifier } from "../ai/features/classifier";
 import { AiContextSummarizer } from "../ai/features/context-summarizer";
 import { AiPreAnalyzer } from "../ai/features/pre-analyzer";
 import { AiTechnicalSummarizer } from "../ai/features/technical-summarizer";
-import type { BriefPlan } from "../ai/schemas";
+import type { BriefPromptInput } from "../ai/prompts/brief";
+import { briefInstructions, briefPrompt } from "../ai/prompts/brief";
+import { type BriefPlan, BriefPlanSchema } from "../ai/schemas";
 import { assetPath, OUTPUT_FORMAT_FILE } from "../assets";
 import type { AstService } from "../ast/service";
 import type { AstAnalysis, AstFileBrief, AstImpact } from "../ast/types";
@@ -59,6 +61,7 @@ import { selectByBudget, sortByRisk } from "../domain/budget";
 import { Watchdog } from "../domain/watchdog";
 import { ENV_NAMES } from "../env";
 import type { BudgetSelection, ClassificationResult } from "../file-classifier";
+import { hashKey } from "../finding-anchor";
 import { businessScore } from "../hunt/review-checks";
 import {
 	type JevCandidate,
@@ -86,7 +89,12 @@ import {
 	ManifestWriter,
 } from "../renderers/manifest-writer";
 import type { ContextSummary } from "../report-builder";
-import { configHashOf } from "../run-metadata";
+import {
+	aiParamsHashOf,
+	CORE_VERSION,
+	configHashOf,
+	stableStringify,
+} from "../run-metadata";
 import { writeRunStatus } from "../run-status";
 import { systemClock } from "../services/clock";
 import { FileClassifier } from "../services/file-classifier";
@@ -853,7 +861,7 @@ export class PreparePipeline {
 				: false;
 		// Independentes entre si: hipóteses do `general`, resumo técnico e planos
 		// dos briefs. Rodam juntos depois que a intenção está pronta.
-		const [, , aiPlans] = await Promise.all([
+		const [, , aiPlanResult] = await Promise.all([
 			this.appendBusinessCandidates(jev, business, businessInput),
 			runOptionalStage(timedProgress, aiTechnical, "technical", () =>
 				this.resolveTechnicalSummary({
@@ -878,6 +886,8 @@ export class PreparePipeline {
 				),
 			),
 		]);
+		const aiPlans = aiPlanResult.plans;
+		const aiPlanHashes = aiPlanResult.inputHashes;
 
 		const manifestAst: ManifestAst | undefined = astAnalyses
 			? {
@@ -899,11 +909,26 @@ export class PreparePipeline {
 			: undefined;
 
 		if (aiPlans.size > 0) {
+			const sortedPlans = Object.fromEntries(
+				[...aiPlans.entries()].sort(([left], [right]) =>
+					left.localeCompare(right),
+				),
+			);
+			const sortedHashes = Object.fromEntries(
+				Object.entries(aiPlanHashes).sort(([left], [right]) =>
+					left.localeCompare(right),
+				),
+			);
 			ctx.storage.writeArtifact(ctx.review.id, {
 				name: "ai-briefs.json",
 				kind: "ai-brief",
 				content: `${JSON.stringify(
-					{ plans: Object.fromEntries(aiPlans) },
+					{
+						model: ai?.modelId,
+						coreVersion: CORE_VERSION,
+						plans: sortedPlans,
+						inputHashes: sortedHashes,
+					},
 					null,
 					2,
 				)}\n`,
@@ -1659,19 +1684,15 @@ export class PreparePipeline {
 			try {
 				const raw = JSON.parse(artifact.content) as Record<string, unknown>;
 				if (raw.headSha !== input.headSha) continue;
+				// O fallback determinístico é reconstruído a cada run e não conta
+				// como intent congelado (senão vira `reviewer` no parse).
+				if (raw.source === "deterministic") continue;
 				const manifest = ctx.storage.readArtifact(candidate.id, "manifest.json");
-				if (manifest) {
-					const parsed = JSON.parse(manifest.content) as {
-						metadata?: { configHash?: unknown };
-					};
-					const candidateHash = parsed.metadata?.configHash;
-					if (
-						typeof candidateHash === "string" &&
-						candidateHash !== configHash
-					) {
-						continue;
-					}
-				}
+				if (!manifest) continue;
+				const parsedManifest = JSON.parse(manifest.content) as {
+					metadata?: { configHash?: unknown };
+				};
+				if (parsedManifest.metadata?.configHash !== configHash) continue;
 				const summary = parseBusinessSummary(raw, "reviewer", input.headSha);
 				if (
 					!summary ||
@@ -1732,20 +1753,20 @@ export class PreparePipeline {
 	 */
 	private async buildAiPlans(
 		activeIds: string[],
-		classification: ClassificationResult,
+		classification: RunClassification,
 		context: ContextSummary | null,
 		astAnalyses: ReadonlyMap<string, AstAnalysis> | undefined,
 		astImpact: AstImpact | undefined,
 		business?: BusinessSummary,
 		patch?: ReadonlyMap<string, string>,
 		selections?: ReadonlyMap<string, BriefSelection>,
-	): Promise<Map<string, BriefPlan>> {
+	): Promise<{ plans: Map<string, BriefPlan>; inputHashes: Record<string, string> }> {
 		const { config, opts } = this;
 		const ai = this.deps.ai;
 		const plans = new Map<string, BriefPlan>();
-		if (!ai || opts.noAi) return plans;
+		if (!ai || opts.noAi) return { plans, inputHashes: {} };
 		const enricher = new AiBriefEnricher(ai);
-		if (!enricher.enabled) return plans;
+		if (!enricher.enabled) return { plans, inputHashes: {} };
 
 		const docs = discoverDocs(Object.keys(classification.files), config);
 		const maxFilesPerBrief = resolveMaxFilesPerBrief(config);
@@ -1792,6 +1813,115 @@ export class PreparePipeline {
 				snippets: briefSnippets(id, selection, patch),
 			});
 		}
-		return enricher.enrichAll(inputs);
+		const instructions = briefInstructions();
+		const project = new ProjectConfig(config);
+		const inputHashes: Record<string, string> = Object.fromEntries(
+			inputs
+				.map(
+					(input) =>
+						[
+							input.watchdogId,
+							hashKey(
+								stableStringify({
+									instructions,
+									prompt: briefPrompt(input),
+									// O modelo pode ter override por watchdog; ele faz parte
+									// do prompt efetivo e precisa invalidar só aquele plano.
+									model: project.aiModelFor(input.watchdogId),
+								}),
+							),
+						] as const,
+				)
+				.sort(([left], [right]) => left.localeCompare(right)),
+		);
+		const cached = this.findCachedAiPlans(
+			inputs,
+			inputHashes,
+			classification.headSha,
+		);
+		for (const [id, plan] of cached) plans.set(id, plan);
+		const missing = inputs.filter((input) => !plans.has(input.watchdogId));
+		if (missing.length > 0) {
+			const generated = await enricher.enrichAll(missing);
+			for (const [id, plan] of generated) plans.set(id, plan);
+		}
+		const sorted = new Map(
+			[...plans.entries()].sort(([left], [right]) => left.localeCompare(right)),
+		);
+		return { plans: sorted, inputHashes };
+	}
+
+	/**
+	 * Planos de brief já gerados para o mesmo commit/config/modelo.
+	 *
+	 * Cada plano só é reutilizado quando o hash da entrada (brief/regras/modelo
+	 * de intenção/trechos) bate — mudança de arquivo ou prompt regenera aquele
+	 * watchdog, sem invalidar os demais. `--refresh-ai-plans` ignora o cache.
+	 */
+	private findCachedAiPlans(
+		inputs: readonly BriefPromptInput[],
+		inputHashes: Readonly<Record<string, string>>,
+		headSha: string | undefined,
+	): Map<string, BriefPlan> {
+		const { ctx, opts } = this;
+		const cached = new Map<string, BriefPlan>();
+		if (opts.refreshAiPlans || !headSha) return cached;
+		const configHash = configHashOf(this.config);
+		const paramsHash = aiParamsHashOf(this.config);
+		const pending = new Set(inputs.map((input) => input.watchdogId));
+		for (const candidate of ctx.storage.listReviews(ctx.review.repoKey)) {
+			if (pending.size === 0) break;
+			const manifestArtifact = ctx.storage.readArtifact(
+				candidate.id,
+				"manifest.json",
+			);
+			if (!manifestArtifact) continue;
+			try {
+				const manifest = JSON.parse(manifestArtifact.content) as {
+					headSha?: unknown;
+					metadata?: {
+						coreVersion?: unknown;
+						configHash?: unknown;
+						aiParamsHash?: unknown;
+					};
+				};
+				if (manifest.headSha !== headSha) continue;
+				const metadata = manifest.metadata;
+				if (
+					metadata?.coreVersion !== CORE_VERSION ||
+					metadata?.configHash !== configHash ||
+					metadata?.aiParamsHash !== paramsHash
+				) {
+					continue;
+				}
+				const artifact = ctx.storage.readArtifact(candidate.id, "ai-briefs.json");
+				if (!artifact) continue;
+				const parsed = JSON.parse(artifact.content) as {
+					coreVersion?: unknown;
+					plans?: Record<string, unknown>;
+					inputHashes?: Record<string, unknown>;
+				};
+				if (
+					typeof parsed.coreVersion === "string" &&
+					parsed.coreVersion !== CORE_VERSION
+				) {
+					continue;
+				}
+				const hashes = parsed.inputHashes ?? {};
+				const plans = parsed.plans ?? {};
+				for (const id of [...pending]) {
+					if (hashes[id] !== inputHashes[id]) continue;
+					const raw = plans[id];
+					if (!raw || typeof raw !== "object") continue;
+					const result = BriefPlanSchema.safeParse(raw);
+					if (!result.success) continue;
+					cached.set(id, result.data);
+					pending.delete(id);
+				}
+			} catch {
+				// Artefato corrompido não invalida o cache de outros candidatos.
+			}
+		}
+		return cached;
 	}
 }

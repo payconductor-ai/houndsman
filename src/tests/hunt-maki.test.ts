@@ -40,6 +40,7 @@ import {
 	businessScore,
 	chooseBusinessSummary,
 	expectedReviewItems,
+	isMaterialGap,
 	mergeFindings,
 	missingReviewItems,
 	missingRuleChecks,
@@ -793,6 +794,120 @@ describe("harness — checklist de intenção", () => {
 		expect(prompt).toContain("blocking`");
 	});
 
+	test("lacuna só é material quando representa fatia relevante do checklist", () => {
+		expect(
+			isMaterialGap({
+				missingItems: 0,
+				missingRules: 0,
+				expectedItems: 5,
+				expectedRules: 5,
+				coverageIssue: false,
+			}),
+		).toBe(false);
+		// 1 regra de 20 = 5%: não justifica uma sessão extra.
+		expect(
+			isMaterialGap({
+				missingItems: 0,
+				missingRules: 1,
+				expectedItems: 0,
+				expectedRules: 20,
+				coverageIssue: false,
+			}),
+		).toBe(false);
+		// 1 fluxo de 5 = 20%: não pode ser diluído por 15 regras.
+		expect(
+			isMaterialGap({
+				missingItems: 1,
+				missingRules: 0,
+				expectedItems: 5,
+				expectedRules: 15,
+				coverageIssue: false,
+			}),
+		).toBe(true);
+		// Única lacuna de um checklist de 1 item é material (100%).
+		expect(
+			isMaterialGap({
+				missingItems: 0,
+				missingRules: 1,
+				expectedItems: 0,
+				expectedRules: 1,
+				coverageIssue: false,
+			}),
+		).toBe(true);
+		expect(
+			isMaterialGap({
+				missingItems: 2,
+				missingRules: 0,
+				expectedItems: 50,
+				expectedRules: 50,
+				coverageIssue: false,
+			}),
+		).toBe(true);
+		expect(
+			isMaterialGap({
+				missingItems: 0,
+				missingRules: 0,
+				expectedItems: 50,
+				expectedRules: 50,
+				coverageIssue: true,
+			}),
+		).toBe(true);
+	});
+
+	test("não dispara segunda passada por uma lacuna imaterial (1 de 20 regras)", async () => {
+		const staging = makeWork(["alpha"]);
+		const rules = Array.from(
+			{ length: 20 },
+			(_, index) => `Evitar regra ${index + 1}.`,
+		);
+		staging.work.writeBrief(
+			"alpha",
+			briefWithFiles("alpha", ["src/alpha/a.ts"], rules),
+		);
+		try {
+			let calls = 0;
+			const runner = new HuntRunner({
+				work: staging.work,
+				root: staging.root,
+				projectName: "Proj",
+				model: "deepseek/deepseek-v4-pro",
+				apiKeyEnv: "DEEPSEEK_API_KEY",
+				apiKey: "sk",
+				concurrency: 1,
+				timeoutMs: 10_000,
+				retries: 0,
+				runner: {
+					run: async () => {
+						calls++;
+						return {
+							ok: true,
+							text: JSON.stringify({
+								watchdogId: "alpha",
+								reviewedFiles: ["src/alpha/a.ts"],
+								skipped: [],
+								rules: Array.from({ length: 19 }, (_, index) => ({
+									id: index + 1,
+									verdict: "ok",
+									at: "src/alpha/a.ts:1",
+								})),
+								findings: [],
+							}),
+							metrics: { durationMs: 5 },
+							stderr: "",
+							exitCode: 0,
+						};
+					},
+				},
+			});
+			const report = await runner.run(["alpha"]);
+			expect(calls).toBe(1);
+			expect(report.watchdogs[0]?.rules?.missing).toBe(1);
+			expect(report.watchdogs[0]?.checklist).toBeUndefined();
+		} finally {
+			staging.cleanup();
+		}
+	});
+
 	test("sufixo de checklist lista os itens pendentes", () => {
 		const suffix = renderChecklistSuffix(["Split sempre presente"]);
 		expect(suffix).toContain("Verificação obrigatória (checklist)");
@@ -983,7 +1098,7 @@ describe("harness — checklist de intenção", () => {
 		const staging = makeWork(["general"]);
 		staging.work.writeBrief(
 			"general",
-			briefWithFiles("general", ["src/general/a.ts"]),
+			briefWithFiles("general", ["src/general/a.ts"], ["Evitar any"]),
 		);
 		const requests: { prompt: string; resume?: string }[] = [];
 		try {
@@ -1009,7 +1124,13 @@ describe("harness — checklist de intenção", () => {
 										watchdogId: "general",
 										reviewedFiles: ["src/general/a.ts"],
 										skipped: [],
-										rules: [],
+										rules: [
+											{
+												id: 1,
+												verdict: "ok",
+												at: "src/general/a.ts:1",
+											},
+										],
 										checks: [],
 										findings: [],
 									})
@@ -1303,6 +1424,7 @@ describe("harness — checklist de intenção", () => {
 			expect(prompts[1]).toContain("Verificação obrigatória (checklist)");
 			expect(prompts[1]).toContain("Criação de subconta");
 			expect(report.watchdogs[0].findings).toBe(2);
+			expect(report.watchdogs[0].checklist?.findingsAdded).toBe(1);
 			expect(report.watchdogs[0].checks).toEqual({
 				expected: 2,
 				verified: 2,

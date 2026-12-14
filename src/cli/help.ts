@@ -54,6 +54,7 @@ Flags do prepare/finalize:
   --no-ai             Desativa as features de IA do fluxo normal
   --no-ai-briefs      Desativa só o enriquecimento de briefs por IA
   --refresh-intent    Reconstrói o modelo de intenção (ignora o cache do commit)
+  --refresh-ai-plans  Regenera os planos de brief via IA (ignora o cache)
   --fail-on-blocking  Exit 1 se houver bloqueantes (com --finalize)
 
 Flags de cada comando: \`houndsman help <comando>\` (ex.: \`houndsman help findings\`).
@@ -99,6 +100,7 @@ Flags:
   --no-ai              Desativa as features de IA do fluxo normal
   --no-ai-briefs       Desativa só o enriquecimento de briefs por IA
   --refresh-intent     Reconstrói o modelo de intenção (ignora o cache do commit)
+  --refresh-ai-plans   Regenera os planos de brief via IA (ignora o cache)
 
 Exemplos:
   houndsman --pr 456
@@ -237,12 +239,16 @@ Flags:
   --a <variante>    Rótulo A (default: run principal)
   --b <variante>    Rótulo B (obrigatório sem slugs)
   --list            Lista as runs/variantes com contagem por severidade
+  --stability       Compara o conjunto de repetições da branch (X/N, churn,
+                    núcleo estável, flip de severidade, famílias cross-file)
+  --variant <label> Restringe o --stability a uma variante
   --json            Saída JSON (sem markdown)
 
 Exemplos:
   houndsman compare --branch feature/x --a baseline --b otimizado
   houndsman compare feature-x--baseline-1a2b3c feature-x--otimizado-9f8e7d
-  houndsman compare --list --branch feature/x`;
+  houndsman compare --list --branch feature/x
+  houndsman compare --stability --branch feature/x`;
 
 /** Ajuda do `golden`. */
 export const GOLDEN_HELP = `Uso: houndsman golden <arquivo.json> [flags]
@@ -294,6 +300,7 @@ Flags:
   --no-checklist      Sem a passada extra de fluxos/invariantes não verificados
   --no-second-opinion Sem a passada adversarial do revisor de fluxo
   --refresh-intent    Reconstrói o modelo de intenção (ignora o cache do commit)
+  --refresh-ai-plans  Regenera os planos de brief via IA (ignora o cache)
   --full              Força review completo (ignora o modo incremental)
   --force             Permite re-executar uma variante já finalizada
   --fail-on-blocking  Exit 1 se houver bloqueantes

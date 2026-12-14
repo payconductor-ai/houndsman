@@ -427,6 +427,38 @@ export function summarizeChecks(
 	};
 }
 
+/**
+ * Materialidade de uma lacuna do checklist.
+ *
+ * Cobertura faltando (`undeclared`/`skippedOverCap`) é sempre material. Itens
+ * de intenção e regras são avaliados **separadamente**: 1 regra de 20 pode não
+ * pagar uma sessão extra, mas 1 fluxo de 5 não pode ser diluído por 15 regras.
+ */
+export type GapMateriality = {
+	missingItems: number;
+	missingRules: number;
+	expectedItems: number;
+	expectedRules: number;
+	coverageIssue: boolean;
+};
+
+/** Fração mínima do checklist para uma lacuna única ser material. */
+export const MIN_GAP_RATIO = 0.1;
+
+function categoryGap(missing: number, expected: number): boolean {
+	if (missing <= 0) return false;
+	if (expected <= 0) return true;
+	return missing >= 2 || missing / expected >= MIN_GAP_RATIO;
+}
+
+export function isMaterialGap(gap: GapMateriality): boolean {
+	if (gap.coverageIssue) return true;
+	return (
+		categoryGap(gap.missingItems, gap.expectedItems) ||
+		categoryGap(gap.missingRules, gap.expectedRules)
+	);
+}
+
 /** Mescla dois checklists (o mais recente vence no mesmo item). */
 export function mergeChecks(
 	first: readonly ReviewCheck[],

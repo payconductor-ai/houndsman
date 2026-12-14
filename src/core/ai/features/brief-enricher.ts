@@ -59,6 +59,10 @@ export class AiBriefEnricher {
 		await Promise.all(
 			Array.from({ length: Math.min(concurrency, inputs.length) }, () => worker()),
 		);
-		return plans;
+		// Ordem determinística: os planos são escritos em artefato e o hash não
+		// pode variar conforme a ordem de conclusão das chamadas concorrentes.
+		return new Map(
+			[...plans.entries()].sort(([left], [right]) => left.localeCompare(right)),
+		);
 	}
 }

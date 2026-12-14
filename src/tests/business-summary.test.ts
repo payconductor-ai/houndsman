@@ -124,6 +124,17 @@ describe("parseBusinessSummary", () => {
 		);
 		expect(summary?.source).toBe("reviewer");
 		expect(summary?.intent).toBe("Entregar Y");
+
+		// O fonte declarado `deterministic` não pode virar `reviewer` no staging:
+		// o harness usa isso para decidir se enriquece o intent.
+		const deterministic = parseBusinessSummary(
+			{
+				source: "deterministic",
+				flows: [{ name: "Renovação", files: ["src/a.ts"] }],
+			},
+			"reviewer",
+		);
+		expect(deterministic?.source).toBe("deterministic");
 		expect(summary?.flows[0]?.name).toBe("Renovação");
 		expect(summary?.invariants).toEqual(["split sempre presente"]);
 	});

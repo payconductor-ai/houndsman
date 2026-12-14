@@ -514,7 +514,12 @@ export function parseBusinessSummary(
 			: headSha;
 
 	return {
-		source: obj.source === "ai" || obj.source === "reviewer" ? obj.source : source,
+		source:
+			obj.source === "ai" ||
+			obj.source === "reviewer" ||
+			obj.source === "deterministic"
+				? obj.source
+				: source,
 		headSha: parsedHead,
 		intent,
 		flows,
