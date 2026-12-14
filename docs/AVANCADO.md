@@ -239,9 +239,9 @@ houndsman compare --stability --branch <head>    # N repetições: X/N, churn, f
   `compare-<a>--<b>.md|.json` fica nos artefatos da run B.
 - `compare --stability [--variant]` agrupa as repetições finalizadas da branch e grava
   `stability-<slug>.md|json` na run mais recente: presença X/N, núcleo estável, churn, flip de
-  severidade e famílias cross-file; runs em andamento são ignoradas. O agrupamento de família
-  (mesma regra/causa em arquivos diferentes) é **visual** (lista de locais), sem fundir
-  findings no storage/triagem.
+  severidade e famílias cross-file; runs com revisão em andamento (`reviewing`) são ignoradas.
+  O agrupamento de família (mesma regra/causa em arquivos diferentes) é **visual** (lista de
+  locais), sem fundir findings no storage/triagem.
 - O relatório compara **achados presentes**, severidade, cobertura, duração e tokens — não
   elege vencedor; confirme cada achado novo no código. O `manifest.json` grava `metadata`
   (`coreVersion`, `configHash`, `briefsHash`, `aiPlanHash`, `businessHash`, `expectedHash`,

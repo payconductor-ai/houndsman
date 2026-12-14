@@ -10,6 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { unknownReviewFlag } from "../cli/commands/review-command";
 import { buildStateFromFindings, fileReader } from "../core/findings-state";
 import { dedupeFindings, parseWatchdogReport } from "../core/report-builder";
 import { buildRepoIdentity } from "../core/storage/repo-identity";
@@ -181,6 +182,12 @@ describe("cli smoke — imports dinâmicos", () => {
 			expect(result.stderr).toContain("Flag desconhecida");
 			expect(result.stdout).not.toContain("Carregando a configuração");
 		}
+	});
+
+	test("flags de cache de IA e intent são aceitas pelo prepare", () => {
+		expect(unknownReviewFlag(["--refresh-intent"])).toBeUndefined();
+		expect(unknownReviewFlag(["--refresh-ai-plans"])).toBeUndefined();
+		expect(unknownReviewFlag(["--refresh-ai-plans=true"])).toBeUndefined();
 	});
 
 	test("help <comando> e <comando> --help imprimem a ajuda do comando", () => {

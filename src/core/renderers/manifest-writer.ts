@@ -198,7 +198,9 @@ export class ManifestWriter {
 			aiPlanHash: this.currentAiPlanHash(),
 			business: this.currentBusiness(),
 			model: this.currentModel(ai),
-			previous: this.previousMetadata(),
+			// No prepare os hashes são todos frescos; herdar do ciclo anterior
+			// manteria, por exemplo, o modelo do harness antigo.
+			previous: selections ? null : this.previousMetadata(),
 		});
 		const manifest = {
 			branch: this.review.branch,

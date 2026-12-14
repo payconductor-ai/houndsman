@@ -527,11 +527,12 @@ describe("estabilidade (N repetições)", () => {
 			legacy,
 			withMetadata("v1", "cfg-1"),
 			withMetadata("v2", "cfg-2"),
+			withMetadata("v3", "cfg-1"),
 		]);
 		expect(report.comparability.comparable).toBe(false);
 		expect(
-			report.comparability.divergences.some((item) => item.key === "configHash"),
-		).toBe(true);
+			report.comparability.divergences.filter((item) => item.key === "configHash"),
+		).toHaveLength(1);
 	});
 
 	test("calcula presença X/N, núcleo estável, churn, flip e famílias", () => {
@@ -682,11 +683,26 @@ describe("--variant", () => {
 					status: "reviewing",
 					updatedAt: "2026-01-02T00:00:00.000Z",
 				});
+				const fixing = storage.getOrCreateReview({
+					repo,
+					branch: "feature/x",
+					variant: "corrigindo",
+					slug: "feature-x--corrigindo-8e8e8e",
+				});
+				storage.updateReview(fixing.id, {
+					status: "fixing",
+					updatedAt: "2026-01-02T00:00:00.000Z",
+				});
 
 				const stability = runStability(storage, repo, {
 					branch: "feature/x",
 				});
-				expect(stability.runs).toHaveLength(2);
+				expect(stability.runs.map((run) => run.slug)).not.toContain(
+					"feature-x--andamento-9f9f9f",
+				);
+				expect(stability.runs.map((run) => run.slug)).toContain(
+					"feature-x--corrigindo-8e8e8e",
+				);
 				expect(stability.markdown).not.toContain("andamento");
 				expect(stability.markdown).toContain("# Estabilidade");
 				const written = stability.runs

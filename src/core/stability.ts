@@ -201,7 +201,8 @@ export function buildStability(
 			const b = runs[right];
 			if (!a || !b) continue;
 			for (const divergence of runDivergences(a, b)) {
-				const signature = `${divergence.field}|${divergence.a ?? ""}|${divergence.b ?? ""}`;
+				const pair = [divergence.a ?? "", divergence.b ?? ""].sort().join("|");
+				const signature = `${divergence.field}|${pair}`;
 				if (seen.has(signature)) continue;
 				seen.add(signature);
 				divergences.push(divergence);

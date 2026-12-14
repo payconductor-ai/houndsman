@@ -253,7 +253,7 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   quando commit/config/brief/plano de IA/modelo/intent/checklist/parâmetros divergem — sem
   isso o delta mistura motor e variante. `compare --stability [--variant]` resume N repetições
   finalizadas da branch (presença X/N, núcleo estável, churn, flip de severidade e famílias
-  cross-file); runs em andamento são ignoradas.
+  cross-file); runs com revisão em andamento (`reviewing`) são ignoradas.
 - **Planos de brief por IA são cacheáveis e determinísticos.** O plano de cada watchdog é
   reutilizado por `(repo, headSha, configHash, aiParamsHash, coreVersion, hash de instruções +
   prompt + modelo efetivo do watchdog)` salvo `--refresh-ai-plans`; `ai-briefs.json` e

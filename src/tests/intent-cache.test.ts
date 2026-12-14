@@ -178,7 +178,7 @@ describe("cache do modelo de intenção", () => {
 			if (originalHome === undefined) delete process.env.HOUNDSMAN_HOME;
 			else process.env.HOUNDSMAN_HOME = originalHome;
 			storage?.close();
-			rmSync(cwd, { recursive: true, force: true });
+			rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 		}
-	});
+	}, 30_000);
 });

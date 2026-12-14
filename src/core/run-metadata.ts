@@ -126,6 +126,7 @@ export function aiParamsHashOf(config: HoundsmanConfig): string {
 			temperature: DEFAULT_STRUCTURED_TEMPERATURE,
 			providerOptions: config.ai?.providerOptions ?? null,
 			features: config.ai?.features ?? null,
+			watchdogs: config.ai?.watchdogs ?? null,
 		}),
 	);
 }

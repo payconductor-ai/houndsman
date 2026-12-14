@@ -104,7 +104,11 @@ describe("cache dos planos de brief (IA)", () => {
 			const prepareVariant = async (
 				variant: string,
 				provider: FakeModelProvider,
-				extra: { refreshAiPlans?: boolean } = {},
+				extra: {
+					refreshAiPlans?: boolean;
+					noAiBriefs?: boolean;
+					full?: boolean;
+				} = {},
 			) => {
 				const review = db.getOrCreateReview({
 					repo,
@@ -135,6 +139,7 @@ describe("cache dos planos de brief (IA)", () => {
 						metadata?: {
 							briefsHash?: string;
 							aiPlanHash?: string;
+							model?: string;
 						};
 					}
 				).metadata;
@@ -206,6 +211,30 @@ describe("cache dos planos de brief (IA)", () => {
 			const fourth = await prepareVariant("d", fourthProvider);
 			expect(fourthProvider.calls).toBe(2);
 			expect(fourth.metadata?.aiPlanHash).not.toBe(third.metadata?.aiPlanHash);
+
+			// Novo ciclo sem planos (`--no-ai-briefs`) não pode chamar a IA nem
+			// deixar artefatos de ciclo anterior contaminando o manifesto.
+			db.writeArtifact(first.review.id, {
+				name: "hunt-report.json",
+				kind: "hunt",
+				content: JSON.stringify({ model: "hunt/modelo-antigo" }),
+			});
+			db.writeArtifact(first.review.id, {
+				name: "ai-usage.json",
+				kind: "ai-usage",
+				content: JSON.stringify({ total: { totalTokens: 999 } }),
+			});
+			const skippedProvider = new FakeModelProvider(() => planOutput("não chamar"));
+			const skipped = await prepareVariant("a", skippedProvider, {
+				noAiBriefs: true,
+				full: true,
+			});
+			expect(skippedProvider.calls).toBe(0);
+			expect(skipped.metadata?.aiPlanHash).toBeUndefined();
+			expect(skipped.metadata?.model).toBeUndefined();
+			expect(db.readArtifact(first.review.id, "ai-briefs.json")).toBeNull();
+			expect(db.readArtifact(first.review.id, "hunt-report.json")).toBeNull();
+			expect(db.readArtifact(first.review.id, "ai-usage.json")).toBeNull();
 		} finally {
 			process.chdir(originalCwd);
 			if (originalHome === undefined) delete process.env.HOUNDSMAN_HOME;
@@ -213,5 +242,5 @@ describe("cache dos planos de brief (IA)", () => {
 			storage?.close();
 			rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 		}
-	}, 20_000);
+	}, 60_000);
 });

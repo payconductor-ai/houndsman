@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineHoundsmanConfig } from "../core/config";
-import { type HuntEvent, HuntRunner } from "../core/hunt/hunt-runner";
+import { type HuntEvent, HuntRunner, mergeChunkResults } from "../core/hunt/hunt-runner";
 import { requireMakiModel, resolveMakiModel } from "../core/hunt/maki-model";
 import {
 	renderAdversarialPrompt,
@@ -1574,6 +1574,51 @@ describe("SpawnMakiRunner (POSIX)", () => {
 });
 
 describe("maki — general fatiado", () => {
+	test("agrega checklist dos grupos somando custo, turnos e achados", () => {
+		const base = {
+			status: "done" as const,
+			findings: 0,
+			reviewedFiles: 0,
+			attempts: 1,
+			durationMs: 1,
+		};
+		const merged = mergeChunkResults("general", [
+			{
+				...base,
+				watchdogId: "general.1",
+				checklist: {
+					status: "done",
+					missing: 1,
+					missingRules: 2,
+					undeclared: 0,
+					costUsd: 0.01,
+					numTurns: 3,
+					findingsAdded: 1,
+				},
+			},
+			{
+				...base,
+				watchdogId: "general.2",
+				checklist: {
+					status: "failed",
+					missing: 0,
+					missingRules: 1,
+					undeclared: 2,
+					costUsd: 0.02,
+					numTurns: 4,
+					findingsAdded: 0,
+				},
+			},
+		]);
+		expect(merged.checklist?.status).toBe("failed");
+		expect(merged.checklist?.missing).toBe(1);
+		expect(merged.checklist?.missingRules).toBe(3);
+		expect(merged.checklist?.undeclared).toBe(2);
+		expect(merged.checklist?.costUsd).toBeCloseTo(0.03);
+		expect(merged.checklist?.numTurns).toBe(7);
+		expect(merged.checklist?.findingsAdded).toBe(1);
+	});
+
 	test("roda os grupos, a reconciliação e agrega num resultado só", async () => {
 		const staging = makeWork(["alpha"]);
 		try {

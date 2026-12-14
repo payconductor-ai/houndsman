@@ -370,9 +370,9 @@ houndsman compare --stability --branch <head>    # N repetições: X/N, churn, f
   separa o plano. Os planos de brief por IA são cacheados por entrada (`--refresh-ai-plans`
   regenera).
 - `compare --stability [--variant]` resume N repetições finalizadas da branch (presença X/N,
-  núcleo estável, churn, flip de severidade e famílias cross-file; runs em andamento são
-  ignoradas); o agrupamento visual de família (mesma regra/causa em arquivos diferentes, com
-  locais) não funde findings na triagem.
+  núcleo estável, churn, flip de severidade e famílias cross-file; runs com revisão em
+  andamento são ignoradas); o agrupamento visual de família (mesma regra/causa em arquivos
+  diferentes, com locais) não funde findings na triagem.
 - `compare` grava `compare-<a>--<b>.md|.json` na run B (aparece nos artefatos da UI) e
   mostra achados novos/sumidos, mudança de severidade, cobertura, tempo e tokens.
 - Sem rótulo, a run principal continua sendo a da branch (o `compare` assume A = principal

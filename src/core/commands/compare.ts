@@ -15,7 +15,6 @@ import {
 } from "../compare";
 import { currentBranch } from "../pr-context";
 import type { RunMetadata } from "../run-metadata";
-import { isActiveRunStatus } from "../run-status";
 import {
 	buildStability,
 	renderStabilityReport,
@@ -288,21 +287,20 @@ export function runStability(
 			(review) =>
 				review.branch === branch && (!variant || review.variant === variant),
 		);
-	// Run em andamento não é repetição concluída: incluir findings parciais
-	// transformaria todo cluster em churn falso.
+	// Ciclo de revisão sem `--finalize` tem findings parciais: incluí-lo
+	// transformaria todo cluster em churn falso. `fixing`/`fix_done` já foram
+	// revisados (o status é da correção), então continuam valendo.
 	const selected = matching
-		.filter((review) => !isActiveRunStatus(review.status))
+		.filter((review) => review.status !== "reviewing")
 		.sort(
 			(left, right) =>
 				left.createdAt.localeCompare(right.createdAt) ||
 				left.updatedAt.localeCompare(right.updatedAt),
 		);
 	if (selected.length === 0) {
-		const active = matching.filter((review) =>
-			isActiveRunStatus(review.status),
-		).length;
+		const open = matching.filter((review) => review.status === "reviewing").length;
 		throw new Error(
-			`Nenhuma revisão finalizada para '${branch}'${variant ? ` (variante '${variant}')` : ""}${active > 0 ? ` — ${active} run(s) em andamento ignorada(s)` : ""}.`,
+			`Nenhuma revisão finalizada para '${branch}'${variant ? ` (variante '${variant}')` : ""}${open > 0 ? ` — ${open} run(s) com revisão em andamento ignorada(s)` : ""}.`,
 		);
 	}
 	const snapshots = selected.map((review) =>

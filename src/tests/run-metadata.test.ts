@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineHoundsmanConfig } from "../core/config";
 import {
+	aiParamsHashOf,
 	aiPlanHashOf,
 	briefsHashOf,
 	buildRunMetadata,
@@ -63,6 +64,13 @@ describe("run-metadata", () => {
 		expect(configHashOf(configWith("attention"))).not.toBe(
 			configHashOf(configWith("blocking")),
 		);
+		const base = configWith();
+		expect(
+			aiParamsHashOf({
+				...base,
+				ai: { watchdogs: { alpha: { model: "deepseek-v4-pro" } } },
+			}),
+		).not.toBe(aiParamsHashOf(base));
 	});
 
 	test("expectedChecklistHash muda com o modelo de intenção", () => {

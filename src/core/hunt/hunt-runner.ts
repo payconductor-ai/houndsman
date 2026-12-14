@@ -989,7 +989,7 @@ function sumCoverage(
  * retry de cobertura próprios; aqui os números voltam a ser do `general`, que é
  * o que o manifesto, o resumo e o A/B enxergam.
  */
-function mergeChunkResults(
+export function mergeChunkResults(
 	watchdogId: string,
 	results: readonly HuntWatchdogResult[],
 ): HuntWatchdogResult {
@@ -1017,10 +1017,23 @@ function mergeChunkResults(
 		}),
 		{},
 	);
-	const checklist = results.reduce<HuntWatchdogResult["checklist"]>(
-		(found, item) => item.checklist ?? found,
-		undefined,
+	const checklists = results.flatMap((item) =>
+		item.checklist ? [item.checklist] : [],
 	);
+	const checklist =
+		checklists.length === 0
+			? undefined
+			: {
+					status: checklists.some((item) => item.status === "failed")
+						? ("failed" as const)
+						: ("done" as const),
+					missing: sum((item) => item.checklist?.missing),
+					missingRules: sum((item) => item.checklist?.missingRules),
+					undeclared: sum((item) => item.checklist?.undeclared),
+					costUsd: sum((item) => item.checklist?.costUsd),
+					numTurns: sum((item) => item.checklist?.numTurns),
+					findingsAdded: sum((item) => item.checklist?.findingsAdded),
+				};
 	const secondOpinion = results.reduce<HuntWatchdogResult["secondOpinion"]>(
 		(found, item) => item.secondOpinion ?? found,
 		undefined,

@@ -1313,6 +1313,12 @@ describe("parseReviewArgs", () => {
 		expect(opts.clean).toBe(true);
 		expect(opts.failOnBlocking).toBe(false);
 	});
+
+	test("lê as flags de refresh de intent e de planos de IA", () => {
+		const opts = parseReviewArgs(["--refresh-intent", "--refresh-ai-plans"]);
+		expect(opts.refreshIntent).toBe(true);
+		expect(opts.refreshAiPlans).toBe(true);
+	});
 });
 
 describe("renderWatchdogContext", () => {

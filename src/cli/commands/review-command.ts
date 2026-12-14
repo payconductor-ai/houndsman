@@ -30,6 +30,8 @@ export const REVIEW_FLAGS: ReadonlySet<string> = new Set([
 	"--no-ai",
 	"--no-ai-briefs",
 	"--no-context",
+	"--refresh-intent",
+	"--refresh-ai-plans",
 	"--fail-on-blocking",
 	"--finalize",
 	"--report-only",

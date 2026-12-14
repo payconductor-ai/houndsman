@@ -933,7 +933,12 @@ export class PreparePipeline {
 					2,
 				)}\n`,
 			});
+		} else {
+			// Artefato de ciclo anterior não pode contaminar o manifesto atual.
+			ctx.storage.deleteArtifact(ctx.review.id, "ai-briefs.json");
 		}
+		// Novo ciclo invalida o relatório do harness anterior (reescrito depois pelo hunt/finalize).
+		ctx.storage.deleteArtifact(ctx.review.id, "hunt-report.json");
 		const aiUsage = ai?.recorder.total;
 		const manifestAi: ManifestAi | undefined =
 			ai && !opts.noAi && (aiPlans.size > 0 || (aiUsage?.calls ?? 0) > 0)
@@ -1046,6 +1051,8 @@ export class PreparePipeline {
 					: `IA: ${usage.calls} chamada(s), ${usage.totalTokens} token(s).`,
 			);
 			ai.recorder.write(ctx.storage, ctx.review.id);
+		} else {
+			ctx.storage.deleteArtifact(ctx.review.id, "ai-usage.json");
 		}
 
 		// Duração por etapa (inclui as que rodaram em paralelo) para comparar runs.
@@ -1764,7 +1771,7 @@ export class PreparePipeline {
 		const { config, opts } = this;
 		const ai = this.deps.ai;
 		const plans = new Map<string, BriefPlan>();
-		if (!ai || opts.noAi) return { plans, inputHashes: {} };
+		if (!ai || opts.noAi || opts.noAiBriefs) return { plans, inputHashes: {} };
 		const enricher = new AiBriefEnricher(ai);
 		if (!enricher.enabled) return { plans, inputHashes: {} };
 
