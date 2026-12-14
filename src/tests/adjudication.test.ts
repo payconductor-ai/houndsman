@@ -153,6 +153,78 @@ describe("adjudicateReports — sanidade do finding", () => {
 	});
 });
 
+describe("adjudicateReports — fatos do projeto e ausência estrutural", () => {
+	const generatedFacts = [
+		"Migrations são geradas automaticamente no CI; não existem arquivos de migration versionados.",
+	];
+	const absence = finding({
+		line: 11,
+		message: "Falta arquivo de migration para o novo valor do enum.",
+		evidence: "linha 11",
+	});
+
+	test("descarta ausência estrutural que contraria fato de geração externa", () => {
+		const result = adjudicateReports(
+			[report([absence])],
+			options({ factsFor: () => generatedFacts }),
+		);
+		expect(result.rejected).toEqual([
+			expect.objectContaining({ reason: "ausencia-contraria-fato" }),
+		]);
+		expect(result.rejected[0]?.detail).toContain("Migrations são geradas");
+		expect(result.reports[0]?.findings).toEqual([]);
+	});
+
+	test("mantém quando o achado cita a convenção/fato explicitamente", () => {
+		const kept = finding({
+			line: 11,
+			message: "Falta arquivo de migration gerada no CI para o novo valor do enum.",
+			evidence: "linha 11",
+		});
+		const result = adjudicateReports(
+			[report([kept])],
+			options({ factsFor: () => generatedFacts }),
+		);
+		expect(result.rejected).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([kept]);
+	});
+
+	test("fato sem geração externa não bloqueia ausência real", () => {
+		const result = adjudicateReports(
+			[report([absence])],
+			options({
+				factsFor: () => ["As migrations são versionadas no repositório."],
+			}),
+		);
+		expect(result.rejected).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([absence]);
+	});
+
+	test("fatos são por watchdog e não vazam para outro domínio", () => {
+		const result = adjudicateReports(
+			[report([absence], "outro")],
+			options({ factsFor: (id) => (id === "api" ? generatedFacts : []) }),
+		);
+		expect(result.rejected).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([absence]);
+	});
+
+	test("sem fatos, ausência com evidência continua passando", () => {
+		const result = adjudicateReports([report([absence])], options());
+		expect(result.rejected).toEqual([]);
+	});
+
+	test("mensagem de adjudicação rotula o novo motivo", () => {
+		const result = adjudicateReports(
+			[report([absence])],
+			options({ factsFor: () => generatedFacts }),
+		);
+		expect(adjudicationMessage(result)).toContain(
+			"1 de ausência contrária a fato do projeto",
+		);
+	});
+});
+
 describe("adjudicateReports — escopo", () => {
 	test("linha fora das faixas alteradas é descartada", () => {
 		const result = adjudicateReports([report([finding({ line: 2 })])], options());

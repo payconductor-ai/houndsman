@@ -314,6 +314,12 @@ export class FinalizePipeline {
 			readFile,
 			checkScope: project.adjudicationScope,
 			checkEvidence: project.adjudicationEvidence,
+			factsFor: (watchdogId) => {
+				const baseId = watchdogId.startsWith(`${GENERAL_WATCHDOG_ID}.`)
+					? GENERAL_WATCHDOG_ID
+					: watchdogId;
+				return findWatchdog(config, baseId)?.facts ?? [];
+			},
 		});
 		const adjudication = adjudicationMessage(adjudicated);
 		if (adjudication) messages.push(adjudication);

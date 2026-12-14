@@ -13,6 +13,8 @@ export type PreAnalysisPromptInput = {
 	name: string;
 	rules: readonly Rule[];
 	files: readonly { file: string; snippet: string }[];
+	/** Fatos verificados do projeto — candidatos não podem contradizê-los. */
+	facts?: readonly string[];
 };
 
 /** Instruções de sistema. */
@@ -25,6 +27,7 @@ export function preAnalysisInstructions(): string {
 			"Use o texto de uma das regras fornecidas.",
 			"Confiança calibrada entre 0 e 1; prefira valores baixos na dúvida.",
 			"Não invente arquivos.",
+			"Fatos verificados do projeto (`facts`) não podem ser contrariados; ausência estrutural sem prova que contrarie o fato não vira candidato.",
 		],
 	);
 }
@@ -41,6 +44,16 @@ export function preAnalysisPrompt(input: PreAnalysisPromptInput): string {
 				: `- [${rule.severity}] ${rule.text}`,
 		),
 		"",
+		...(input.facts && input.facts.length > 0
+			? [
+					"## Fatos do projeto (não contrariar)",
+					...input.facts
+						.map((fact) => fact.trim())
+						.filter((fact) => fact.length > 0)
+						.map((fact) => `- ${fact}`),
+					"",
+				]
+			: []),
 		"## Arquivos e trechos alterados (diff)",
 		...input.files.flatMap((item) => [
 			`### ${item.file}`,

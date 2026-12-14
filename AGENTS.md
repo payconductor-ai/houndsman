@@ -264,7 +264,11 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
 - **Premissa exige prova.** `core/adjudication.ts` descarta “o valor nunca é
   gravado/recebido” sem evidência do **caminho de escrita** (`insert`/`update`; o default do
   schema não prova) e “array/lista vazia deriva X” sem o trecho da ordem das regras. Achado de
-  comportamento pré-existente só vale se o diff alterar a regra.
+  comportamento pré-existente só vale se o diff alterar a regra. **Fatos do projeto**
+  (`config.facts`/`WatchdogMeta.facts`) também barram ausência estrutural: claim de artefato
+  gerado externamente (CI/pipeline) sem citar a convenção/fato é descartada como
+  `ausencia-contraria-fato`; os fatos entram no brief, nos prompts de business e de
+  pré-análise, e na adjudicação por watchdog.
 - **Env é fonte única e prefixado.** Chaves de integração usam `HOUNDSMAN_`
   (`HOUNDSMAN_DEEP_SEEK_API_KEY`, `HOUNDSMAN_OPENAI_API_KEY`,
   `HOUNDSMAN_ANTHROPIC_API_KEY`, `HOUNDSMAN_TYPE_SAFE_API_KEY`, `HOUNDSMAN_HOME`).

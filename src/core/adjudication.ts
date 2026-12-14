@@ -24,6 +24,7 @@ export type AdjudicationReason =
 	| "veredito-positivo"
 	| "inconclusivo"
 	| "ausencia-sem-prova"
+	| "ausencia-contraria-fato"
 	| "filtro-sem-prova"
 	| "premissa-sem-prova";
 
@@ -69,6 +70,14 @@ export type AdjudicationOptions = {
 	checkScope?: boolean;
 	/** Conferência da evidência/linha (default `true`). */
 	checkEvidence?: boolean;
+	/**
+	 * Fatos verificados do projeto (globais + domínio) por watchdog.
+	 *
+	 * Afirmação de ausência estrutural que contradiz um fato de geração externa
+	 * (ex.: artefato produzido no pipeline) é descartada salvo se o achado citar
+	 * a convenção/fato.
+	 */
+	factsFor?: (watchdogId: string) => readonly string[];
 };
 
 export type Adjudication = {
@@ -119,6 +128,135 @@ const INCONCLUSIVE_CLAIM =
 /** Afirmação de ausência ("não existe X", "nenhum script"). */
 const ABSENCE_CLAIM =
 	/\b(?:nao existe|nao ha|nenhum|nenhuma|sem script|nao encontrad[oa])\b/;
+
+/**
+ * Afirmação de ausência de artefato estrutural (arquivo, migration, schema…).
+ * Mais específica que `ABSENCE_CLAIM`: só barra o que pode contradizer um fato
+ * de geração externa, sem atingir claims funcionais ("sem split").
+ */
+const STRUCTURAL_ABSENCE_CLAIM =
+	/\b(?:falta|faltam|faltando|ausente|ausentes|inexistente|inexistentes|missing)\b|\bnao\s+(?:existe|existem|ha|foi\s+encontrad[oa]|foram\s+encontrad[oa]s?|encontrad[oa])\b|\b(?:nenhum[ao]s?|sem)\s+(?:arquivo|migration|migracao|schema|coluna|tabela|enum|script|config|registro|seed|fixture|diretorio|pasta)\b/;
+
+/** Artefato estrutural citado pela afirmação de ausência. */
+const STRUCTURAL_ARTIFACT =
+	/\b(?:arquivo|file|migration|migrations|migracao|migracoes|schema|coluna|column|tabela|table|enum|script|configuracao|config|modulo|diretorio|pasta|registro|seed|fixture)\b|\b(?:alter|create)\s+type\b|\badd\s+value\b|\b[\w./-]+\.[a-z0-9]{1,5}\b/;
+
+/**
+ * Fato que declara produção externa/gerada (CI, pipeline, fora do repositório).
+ * É o que torna "o arquivo não existe" uma afirmação em tensão com o projeto.
+ */
+const GENERATED_FACT =
+	/\b(?:gerad[oa]s?|generated|auto-?generated|geracao automatica|automaticamente|no ci|in ci|pipeline|build|extern[oa]s?|external|fora do repositorio|nao versionad[oa]s?|not versioned|provisionad[oa]s?|provisioned|criad[oa]s? por)\b/;
+
+/** Palavras genéricas que não provam relação entre claim e fato. */
+const FACT_STOPWORDS = new Set([
+	"arquivo",
+	"arquivos",
+	"codigo",
+	"projeto",
+	"projetos",
+	"sistema",
+	"dados",
+	"valor",
+	"valores",
+	"tipo",
+	"tipos",
+	"campo",
+	"campos",
+	"lista",
+	"listas",
+	"funcao",
+	"funcoes",
+	"classe",
+	"classes",
+	"parte",
+	"coisa",
+	"todo",
+	"toda",
+	"todos",
+	"todas",
+	"quando",
+	"porque",
+	"ainda",
+	"mesmo",
+	"sobre",
+	"entre",
+	"para",
+	"como",
+	"pelo",
+	"pela",
+	"onde",
+	"qual",
+	"quais",
+]);
+
+/** Texto normalizado (sem acento/caixa) para confrontar finding e fato. */
+function normalizeFactText(value: string): string {
+	return value
+		.normalize("NFD")
+		.replace(/[\u0300-\u036f]/g, "")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, " ")
+		.trim();
+}
+
+/** Tokens significativos (4+ chars; remove plural simples). */
+function factTokens(normalized: string): string[] {
+	const tokens = normalized.match(/[a-z][a-z0-9_]*/g) ?? [];
+	const unique = new Set<string>();
+	for (const token of tokens) {
+		if (token.length < 4 || FACT_STOPWORDS.has(token)) continue;
+		unique.add(token.length > 4 && token.endsWith("s") ? token.slice(0, -1) : token);
+	}
+	return [...unique];
+}
+
+/** `true` quando dois tokens são o mesmo radical (plural/variação curta). */
+function sameStem(a: string, b: string): boolean {
+	if (a === b) return true;
+	const shortest = Math.min(a.length, b.length);
+	return shortest >= 5 && (a.startsWith(b) || b.startsWith(a));
+}
+
+/** `true` quando claim e fato compartilham ao menos um token significativo. */
+function sharesFactTopic(claim: readonly string[], fact: readonly string[]): boolean {
+	return claim.some((left) => fact.some((right) => sameStem(left, right)));
+}
+
+/**
+ * Afirmação de ausência estrutural contra um fato de geração externa.
+ *
+ * Sem citar a convenção/fato (ex.: "gerada no CI", trecho do fato) ou uma
+ * contradição explícita, o achado é descartado: a ausência no repositório é
+ * esperada pela convenção do projeto, não prova de defeito.
+ */
+function factConflictRejection(
+	finding: Finding,
+	facts: readonly string[],
+): { reason: AdjudicationReason; detail?: string } | undefined {
+	if (facts.length === 0) return undefined;
+	const claim = claimText(finding);
+	if (!STRUCTURAL_ABSENCE_CLAIM.test(claim) || !STRUCTURAL_ARTIFACT.test(claim)) {
+		return undefined;
+	}
+	const evidence = normalizeFactText(finding.evidence ?? "");
+	const combined = `${claim} ${evidence}`;
+	const claimTokens = factTokens(claim);
+	for (const rawFact of facts) {
+		const fact = normalizeFactText(rawFact);
+		if (!fact || !GENERATED_FACT.test(fact)) continue;
+		const tokens = factTokens(fact);
+		if (!sharesFactTopic(claimTokens, tokens)) continue;
+		// O achado cita a convenção/fato ou traz contradição explícita: mantém
+		// para triagem humana; a ausência aqui não é pressuposto silencioso.
+		if (combined.includes(fact) || GENERATED_FACT.test(combined)) continue;
+		return {
+			reason: "ausencia-contraria-fato",
+			detail: `fato do projeto: ${rawFact.trim()}`,
+		};
+	}
+	return undefined;
+}
 
 /**
  * Afirmação sobre o **caminho de escrita** ("nunca recebe X", "nunca é
@@ -194,6 +332,7 @@ function positiveVerdictRejection(
  */
 function claimRejection(
 	finding: Finding,
+	facts: readonly string[] = [],
 ): { reason: AdjudicationReason; detail?: string } | undefined {
 	const text = claimText(finding);
 	const evidence = finding.evidence ?? "";
@@ -213,6 +352,8 @@ function claimRejection(
 			detail: "afirmação sobre array/lista vazia exige o trecho que mostra a ordem das regras/ramificações",
 		};
 	}
+	const factConflict = factConflictRejection(finding, facts);
+	if (factConflict) return factConflict;
 	if (hasProof) return undefined;
 	if (ABSENCE_CLAIM.test(text)) {
 		return {
@@ -369,9 +510,10 @@ export function adjudicateReports(
 	const kept = reports.map((report) => {
 		const findings: Finding[] = [];
 		let changed = false;
+		const facts = options.factsFor?.(report.watchdogId) ?? [];
 		for (const finding of report.findings) {
 			const verdict = positiveVerdictRejection(finding);
-			const claim = claimRejection(finding);
+			const claim = claimRejection(finding, facts);
 			const line = checkEvidence
 				? lineRejection(finding, options.readFile)
 				: undefined;
@@ -448,6 +590,8 @@ function reasonLabel(reason: AdjudicationReason, count: number): string {
 			return `${count} inconclusivo(s)`;
 		case "ausencia-sem-prova":
 			return `${count} de ausência sem prova`;
+		case "ausencia-contraria-fato":
+			return `${count} de ausência contrária a fato do projeto`;
 		case "filtro-sem-prova":
 			return `${count} de filtro sem prova`;
 		case "premissa-sem-prova":

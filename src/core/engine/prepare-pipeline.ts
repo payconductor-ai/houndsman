@@ -807,6 +807,7 @@ export class PreparePipeline {
 			headSha: classification.headSha,
 			snippets: diff.byFile,
 			domains: businessDomains,
+			facts: new ProjectConfig(config).facts,
 		};
 		const businessResult = await runStage(timedProgress, "business", () =>
 			this.resolveBusinessSummary(businessInput),
@@ -1410,6 +1411,7 @@ export class PreparePipeline {
 							name: def.name,
 							rules: def.rules,
 							files: inputs,
+							facts: def.facts,
 						});
 					},
 				);

@@ -96,6 +96,8 @@ export type BusinessInput = {
 	impact?: AstImpact;
 	changedScope?: ChangedScope;
 	headSha?: string;
+	/** Fatos verificados do projeto — o modelo não pode contradizê-los. */
+	facts?: readonly string[];
 	context?: {
 		objective?: string;
 		motivation?: string;
@@ -321,6 +323,10 @@ export function buildBusinessPromptPayload(
 					changeSummary: input.context.changeSummary,
 				}
 			: undefined,
+		facts:
+			input.facts && input.facts.length > 0
+				? input.facts.map((fact) => fact.trim()).filter((fact) => fact.length > 0)
+				: undefined,
 		domains: (input.domains ?? []).map((domain) => domain.name),
 		files,
 		deterministic: {

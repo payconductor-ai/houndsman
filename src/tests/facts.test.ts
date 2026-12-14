@@ -7,9 +7,14 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import {
+	businessAnalysisInstructions,
+	businessInstructions,
+} from "../core/ai/prompts/business";
+import { preAnalysisPrompt } from "../core/ai/prompts/pre-analysis";
 import { renderBrief } from "../core/brief";
 import type { BusinessSummary } from "../core/business-summary";
-import { buildBusinessBrief } from "../core/business-summary";
+import { buildBusinessBrief, buildBusinessPromptPayload } from "../core/business-summary";
 import { defineHoundsmanConfig } from "../core/config";
 import { briefFacts, expectedReviewItems } from "../core/hunt/review-checks";
 import { ProjectConfig } from "../core/project-config";
@@ -127,6 +132,44 @@ describe("fatos — brief de intenção", () => {
 			files: [{ path: "src/alpha/a.ts", status: "modified" }],
 		});
 		expect(brief).not.toContain(FACTS_SECTION);
+	});
+});
+
+describe("fatos — prompts de IA (business e pré-análise)", () => {
+	test("payload de intenção carrega os fatos e instruções exigem respeito", () => {
+		const payload = buildBusinessPromptPayload({
+			classification: {
+				files: { "src/alpha/a.ts": { status: "modified" } },
+				churn: { "src/alpha/a.ts": { additions: 2, deletions: 1 } },
+				watchdogs: { alpha: ["src/alpha/a.ts"] },
+			},
+			facts: ["O split é aplicado no processor.", "  "],
+		});
+		expect(payload.facts).toEqual(["O split é aplicado no processor."]);
+		expect(businessInstructions()).toContain("`facts`");
+		expect(businessAnalysisInstructions()).toContain("`facts`");
+	});
+
+	test("prompt de pré-análise renderiza fatos e instrução de não contrariar", () => {
+		const prompt = preAnalysisPrompt({
+			watchdogId: "alpha",
+			name: "Alpha",
+			rules: [{ severity: "attention", text: "Evitar any." }],
+			files: [{ file: "src/alpha/a.ts", snippet: "+const a = 1;" }],
+			facts: ["O split é aplicado no processor."],
+		});
+		expect(prompt).toContain("## Fatos do projeto (não contrariar)");
+		expect(prompt).toContain("- O split é aplicado no processor.");
+	});
+
+	test("sem fatos, o prompt de pré-análise não traz a seção", () => {
+		const prompt = preAnalysisPrompt({
+			watchdogId: "alpha",
+			name: "Alpha",
+			rules: [{ severity: "attention", text: "Evitar any." }],
+			files: [{ file: "src/alpha/a.ts", snippet: "+const a = 1;" }],
+		});
+		expect(prompt).not.toContain("Fatos do projeto");
 	});
 });
 

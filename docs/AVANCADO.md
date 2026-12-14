@@ -163,6 +163,11 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
 - **Modelo de intenção recortado.** O `general` vê o modelo completo; cada domínio recebe só
   os fluxos que tocam seus arquivos (e não recebe o caminho do JSON canônico), evitando que
   persiga fluxos de outros watchdogs.
+- **Fatos do projeto também barram ausência estrutural.** `config.facts` e
+  `WatchdogMeta.facts` são injetados no brief, nos prompts de intenção/pré-análise e na
+  adjudicação por watchdog. Se um fato declara que um artefato é gerado externamente
+  (CI/pipeline, fora do repositório), um achado de “falta arquivo/migration” só passa se citar
+  a convenção/fato; caso contrário é descartado como `ausencia-contraria-fato`.
 - **Fases do prepare em paralelo.** Contexto ∥ pré-análise, depois intenção, depois hipóteses
   do `general` ∥ resumo técnico ∥ planos de brief. `ai.concurrency` default **4**.
 - **Harness em uma onda.** `hunt.concurrency` default **8** — domínios + `general` rodam
