@@ -663,7 +663,7 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
   },
   {
     "file": ".houndsman/core/skill/OUTPUT-FORMAT.md",
-    "sha256": "7dca59fbe4f729fc",
+    "sha256": "b02bf551d8c7aaea",
   },
   {
     "file": ".houndsman/core/skill/README.md",

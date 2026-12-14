@@ -338,6 +338,81 @@ describe("dedupeFindings", () => {
 	});
 });
 
+describe("dedupe por causa (mesmo remédio no mesmo trecho)", () => {
+	test("mesmo remédio com regras diferentes vira um achado", () => {
+		const action =
+			"Conferir o retorno do update (`returning`/rowCount) e abortar antes do routing quando 0 linhas forem afetadas.";
+		const reports = [
+			report("general", [
+				finding({
+					file: "src/pay.ts",
+					line: 2,
+					rule: "Lógica: update de orders sem conferir o retorno",
+					basis: "logic",
+					action,
+				}),
+			]),
+			report("performance", [
+				finding({
+					file: "src/pay.ts",
+					line: 3,
+					rule: "Promover: transição validada pelo dono do estado",
+					action: "Conferir o retorno do update (`returning`/rowCount) e abortar o routing quando 0 linhas forem afetadas; idealmente na mesma transação.",
+				}),
+			]),
+		];
+
+		const { findings, stats } = dedupeFindingsWithStats(reports, {
+			readFile: reader,
+		});
+
+		expect(findings).toHaveLength(1);
+		expect(stats.collapsedByCause).toBe(1);
+		expect(stats.merged?.at(-1)?.reason).toBe("mesma-causa");
+	});
+
+	test("assuntos distintos no mesmo trecho continuam separados", () => {
+		const reports = [
+			report("general", [
+				finding({
+					file: "src/pay.ts",
+					line: 2,
+					rule: "Lógica: update de orders fora da transação da promoção",
+					action: "Conferir o retorno do update (`.returning`/rowCount) e abortar antes do routing quando 0 linhas forem afetadas.",
+				}),
+			]),
+			report("general", [
+				finding({
+					file: "src/pay.ts",
+					line: 3,
+					rule: "Promover: estado derivado gravado pelo dono",
+					action: "Delegar a transição ao `OrderStatusUpdater` para que webhook e sync do canal rodem na ordem canônica.",
+				}),
+			]),
+		];
+
+		expect(
+			dedupeFindingsWithStats(reports, { readFile: reader }).findings,
+		).toHaveLength(2);
+	});
+
+	test("mesmo remédio em arquivos diferentes não é fundido", () => {
+		const action =
+			"Conferir o retorno do update (`returning`/rowCount) e abortar o routing quando 0 linhas forem afetadas.";
+		const reports = [
+			report("general", [
+				finding({ file: "src/pay.ts", line: 2, rule: "Lógica: um", action }),
+				finding({ file: "src/other.ts", line: 2, rule: "Lógica: dois", action }),
+			]),
+		];
+
+		const { findings } = dedupeFindingsWithStats(reports, {
+			readFile: (file) => (file === "src/pay.ts" ? SOURCE : SOURCE),
+		});
+		expect(findings).toHaveLength(2);
+	});
+});
+
 describe("paráfrases entre watchdogs", () => {
 	const fallback =
 		"No fallback de parse, não assumir o valor integral: registrar o envio sem amount definitivo e deixar a reconciliação ajustar o saldo.";

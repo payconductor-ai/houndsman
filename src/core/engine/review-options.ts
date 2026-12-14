@@ -21,6 +21,11 @@ export type ReviewOptions = {
 	noAst: boolean;
 	/** Força review completo (ignora o modo incremental). */
 	full: boolean;
+	/**
+	 * Permite re-executar uma variante já finalizada (aceita substituir o
+	 * resultado anterior). Sem isso, `--full` numa run concluída é recusado.
+	 */
+	force: boolean;
 	/** Desativa as features de IA do fluxo normal. */
 	noAi: boolean;
 	/** Desativa só o enriquecimento de briefs por IA (mantém o resumo de intenção). */
@@ -44,6 +49,7 @@ export function defaultOptions(): ReviewOptions {
 		noJev: false,
 		noAst: false,
 		full: false,
+		force: false,
 		noAi: false,
 		noAiBriefs: false,
 	};

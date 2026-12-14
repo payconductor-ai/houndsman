@@ -68,15 +68,18 @@ flowchart TD
    apenas o seu contexto — nunca o dos outros.
 5. **Findings em JSON.** Cada watchdog grava `findings/<id>.json` com schema fixo
    (`OUTPUT-FORMAT.md`) — markdown livre não consolida.
-6. **Consolidação.** `houndsman --finalize` valida os JSONs, deduplica por `(arquivo, regra)` e
-   por trecho ancorado (a linha é cache, não identidade), agrupa por severidade **e por arquivo**
-   e persiste a triagem no storage — cada finding ganha um `id` e um **fingerprint de conteúdo**
-   (a linha é cache, não identidade), base da triagem (Passo 4). O funil é auditável:
+6. **Consolidação.** `houndsman --finalize` valida os JSONs, deduplica em três camadas —
+   `(arquivo, regra)`, trecho ancorado e **mesma causa** (mesmo trecho ±3 linhas com o mesmo
+   remédio, mesmo quando as regras diferem: um `update` inline viola duas regras e é um
+   defeito) — agrupa por severidade **e por arquivo** e persiste a triagem no storage. Veredito
+   positivo (“está correto”, “nada a corrigir”) e lacuna de cobertura (“não foi verificado”)
+   não entram como achado. O funil é auditável:
    `manifest.ingestion` fecha `bruto = persistido + dropped`, cada descarte com motivo
    (`fora-do-escopo`, `dedupe`, `premissa-sem-prova`…), e o resumo repete o funil quando algo
    caiu. Evidência não localizada no arquivo **não** descarta: o achado sai com
    `evidenceUnverified` e aviso — citação de modelo não é literal, e exigir literalidade matava
-   achado correto.
+   achado correto. Achado cujo trecho ancorado continua no arquivo **volta** para a triagem
+   (carry-over por âncora), então ausência no relatório novo não é lida como correção.
 7. **Resumo final.** O CLI grava **um único** artefato humano, `review-resume.md`: modelo de
    intenção, pontos técnicos, tabela de cobertura por domínio (achados · revisados/esperados ·
    skipped · fora do recorte · faltam), funil dos achados, candidatos não confirmados e
@@ -225,8 +228,12 @@ houndsman compare --branch <head> --a baseline --b otimizado
   elege vencedor; confirme cada achado novo no código.
 - Tokens/custo aparecem quando medidos: `hunt-report.json` (harness maki) ou `ai-usage.json`
   (IA do prepare). No modo skill, o consumo dos subagentes não passa pelo CLI.
-- Repetir a mesma variante reusa a run: `--full` re-revisa o commit. Para um teste limpo,
-  use um rótulo novo.
+- Repetir a mesma variante reusa a run, mas **`--full` numa run já finalizada é recusado**:
+  re-executar substituiria os achados (e os artefatos) sem histórico. Use um rótulo novo
+  (o caminho recomendado para medir estabilidade), `--finalize` para reconsolidar os relatórios
+  atuais, ou `--full --force` quando a substituição for intencional. No `--finalize`, achado cujo
+  trecho ancorado continua no arquivo é preservado (carry-over por âncora), então uma passada
+  nova não "resolve" o que ninguém corrigiu.
 
 ### Onde o Jev entra
 

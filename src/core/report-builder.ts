@@ -16,6 +16,8 @@ import {
 	normalizeFindingPath,
 	occurrenceKey,
 	outweighs,
+	overlapRatio,
+	textTokens,
 } from "./finding-identity";
 import { SEVERITY_ORDER, type Severity, severityRank } from "./types";
 
@@ -457,6 +459,8 @@ export type DedupeMerge = {
 	rule: string;
 	/** Achado que absorveu a ocorrência (`regra` no arquivo). */
 	mergedInto: string;
+	/** Camada que fundiu (`mesma-causa` quando veio da terceira camada). */
+	reason?: "mesma-causa";
 };
 
 /** Duplicatas colapsadas por camada (diagnóstico do `--finalize`). */
@@ -465,6 +469,8 @@ export type DedupeStats = {
 	collapsedByRule: number;
 	/** Mesmo trecho ancorado descrito por dois achados emergentes. */
 	collapsedByAnchor: number;
+	/** Mesmo trecho e mesmo remédio/símbolo (defeito único com N redações). */
+	collapsedByCause: number;
 	/** Detalhe auditável de cada fusão (vai para `manifest.ingestion.dropped`). */
 	merged?: DedupeMerge[];
 };
@@ -476,6 +482,8 @@ export type DedupeOptions = {
 	 * a camada por âncora precisa do conteúdo para localizar o trecho.
 	 */
 	readFile?: (file: string) => string | null;
+	/** Ajuste da camada por causa raiz (janela de linhas / remédio). */
+	rootCause?: RootCauseOptions;
 };
 
 /** Resultado do dedupe, com as contagens de colapso. */
@@ -563,17 +571,19 @@ export function nearbyDuplicateGroups(
 }
 
 /**
- * Deduplica achados em duas camadas determinísticas, mesclando atribuição de
+ * Deduplica achados em três camadas determinísticas, mesclando atribuição de
  * watchdogs.
  *
  * 1. **(arquivo, regra)** — a linha não entra na chave: o mesmo anti-padrão
  *    apontado em N trechos do mesmo arquivo é UM achado com N ocorrências.
- * 2. **trecho ancorado** — mesmo código, ambos os achados emergentes. Dois
- *    achados de regra no mesmo trecho são regras diferentes, não duplicata.
+ * 2. **trecho ancorado** — mesmo código, ambos os achados emergentes.
+ * 3. **mesma causa** — mesmo trecho (±3 linhas) com o mesmo remédio ou o mesmo
+ *    símbolo citado, mesmo quando as regras diferem (`cycle-manager:584` saía
+ *    6× para ~3 assuntos).
  *
- * Paráfrases entre watchdogs (regex diferentes para o mesmo defeito) NÃO são
- * mescladas: o mesmo trecho pode ter assuntos distintos. Ver
- * `nearbyDuplicateGroups`.
+ * Paráfrases entre watchdogs de **arquivos diferentes** NÃO são mescladas: o
+ * mesmo defeito pode se manifestar na guarda e no chamador, e cada âncora é útil
+ * para corrigir. Ver `nearbyDuplicateGroups`.
  */
 export function dedupeFindingsWithStats(
 	reports: readonly WatchdogReport[],
@@ -582,6 +592,7 @@ export function dedupeFindingsWithStats(
 	const stats: DedupeStats = {
 		collapsedByRule: 0,
 		collapsedByAnchor: 0,
+		collapsedByCause: 0,
 		merged: [],
 	};
 
@@ -607,39 +618,111 @@ export function dedupeFindingsWithStats(
 	}
 
 	const readFile = options.readFile;
-	if (!readFile) return { findings: sortFindings([...byRule.values()]), stats };
+	const anchored: MergedFinding[] = [];
+	if (readFile) {
+		const byAnchor = new Map<string, number>();
+		for (const finding of byRule.values()) {
+			const key = anchoredKey(finding, readFile);
+			const index = key === null ? undefined : byAnchor.get(key);
+			if (key === null || index === undefined) {
+				if (key !== null) byAnchor.set(key, anchored.length);
+				anchored.push(finding);
+				continue;
+			}
+			const existing = anchored[index];
+			if (!existing) {
+				anchored.push(finding);
+				continue;
+			}
+			// Dois achados com regra declarada no mesmo trecho: regras diferentes.
+			if (isDeclaredRule(existing.rule) || isDeclaredRule(finding.rule)) {
+				anchored.push(finding);
+				continue;
+			}
+			anchored[index] = mergeDuplicate(existing, finding);
+			stats.collapsedByAnchor++;
+			stats.merged?.push({
+				watchdogId: finding.watchdogs[0] ?? "?",
+				file: finding.file,
+				rule: finding.rule,
+				mergedInto: `${existing.rule} (${existing.file})`,
+			});
+		}
+	} else {
+		anchored.push(...byRule.values());
+	}
 
-	const grouped: MergedFinding[] = [];
-	const byAnchor = new Map<string, number>();
-	for (const finding of byRule.values()) {
-		const key = anchoredKey(finding, readFile);
-		const index = key === null ? undefined : byAnchor.get(key);
-		if (key === null || index === undefined) {
-			if (key !== null) byAnchor.set(key, grouped.length);
-			grouped.push(finding);
-			continue;
-		}
-		const existing = grouped[index];
+	// Camada 3: mesmo trecho + mesmo remédio/símbolo ⇒ mesmo defeito, mesmo com
+	// regras diferentes (o texto da regra é atribuição, não assunto).
+	const byCause: MergedFinding[] = [];
+	for (const finding of anchored) {
+		const index = byCause.findIndex((existing) =>
+			sameRootCause(existing, finding, options.rootCause),
+		);
+		const existing = index >= 0 ? byCause[index] : undefined;
 		if (!existing) {
-			grouped.push(finding);
+			byCause.push(finding);
 			continue;
 		}
-		// Dois achados com regra declarada no mesmo trecho: regras diferentes.
-		if (isDeclaredRule(existing.rule) || isDeclaredRule(finding.rule)) {
-			grouped.push(finding);
-			continue;
-		}
-		grouped[index] = mergeDuplicate(existing, finding);
-		stats.collapsedByAnchor++;
+		byCause[index] = mergeDuplicate(existing, finding);
+		stats.collapsedByCause++;
 		stats.merged?.push({
 			watchdogId: finding.watchdogs[0] ?? "?",
 			file: finding.file,
 			rule: finding.rule,
 			mergedInto: `${existing.rule} (${existing.file})`,
+			reason: "mesma-causa",
 		});
 	}
 
-	return { findings: sortFindings(grouped), stats };
+	return { findings: sortFindings(byCause), stats };
+}
+
+/** Decisão do dedupe por causa raiz. */
+export type RootCauseOptions = {
+	/** Janela de linhas para considerar o mesmo trecho. */
+	window?: number;
+	/** Sobreposição mínima do remédio (`action`). */
+	actionRatio?: number;
+};
+
+/** Janela default: o mesmo defeito é reportado com poucas linhas de diferença. */
+const SAME_CAUSE_WINDOW = 3;
+
+/** Remédio praticamente igual (o mesmo "o que fazer"). */
+const SAME_CAUSE_ACTION_RATIO = 0.6;
+
+/**
+ * `true` quando dois achados do mesmo trecho descrevem o **mesmo defeito**.
+ *
+ * O sinal é o **remédio**: `action` praticamente igual (mesmo vocabulário, ≥60%
+ * de sobreposição com 8+ tokens em comum). A regra é atribuição, não assunto —
+ * `must-efeito-centralizado` e `must-estado-derivado` podem apontar o mesmo
+ * update inline.
+ *
+ * Deliberadamente **não** usa símbolo citado nem similaridade de mensagem:
+ * atomicidade × efeitos do dono citam o mesmo `OrderStatusUpdater` no mesmo
+ * trecho e são dois defeitos (`cycle-manager:584`). Consolidar assuntos
+ * distintos exige causa raiz **declarada** pelo watchdog, não heurística.
+ *
+ * A fusão preserva o melhor (severidade/confiança/ocorrências) e é registrada
+ * em `manifest.ingestion.dropped`. Só vale no **mesmo arquivo**: o defeito pode
+ * se manifestar em arquivos distintos (guarda × chamador) e cada âncora é útil
+ * para corrigir.
+ */
+export function sameRootCause(
+	a: MergedFinding,
+	b: MergedFinding,
+	options: RootCauseOptions = {},
+): boolean {
+	if (normalizeFindingPath(a.file) !== normalizeFindingPath(b.file)) return false;
+	if (a.line === undefined || b.line === undefined) return false;
+	const window = options.window ?? SAME_CAUSE_WINDOW;
+	if (Math.abs(a.line - b.line) > window) return false;
+
+	const ratio = options.actionRatio ?? SAME_CAUSE_ACTION_RATIO;
+	if (ratio <= 0) return false;
+	return overlapRatio(textTokens(a.action), textTokens(b.action)) >= ratio;
 }
 
 /** Deduplica achados e devolve só a lista (sem as contagens). */

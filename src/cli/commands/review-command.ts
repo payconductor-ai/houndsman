@@ -24,6 +24,7 @@ export const REVIEW_FLAGS: ReadonlySet<string> = new Set([
 	"--worktree",
 	"--clean",
 	"--full",
+	"--force",
 	"--no-jev",
 	"--no-ast",
 	"--no-ai",

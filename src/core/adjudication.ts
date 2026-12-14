@@ -22,6 +22,7 @@ export type AdjudicationReason =
 	| "fora-do-escopo"
 	| "linha-inexistente"
 	| "veredito-positivo"
+	| "inconclusivo"
 	| "ausencia-sem-prova"
 	| "filtro-sem-prova"
 	| "premissa-sem-prova";
@@ -90,6 +91,31 @@ const EVIDENCE_TOKEN_RATIO = 0.7;
 const POSITIVE_VERDICT =
 	/\b(?:nao ha|sem|nenhuma)\s+(?:nenhuma\s+)?violacao|verificad[ao]\s+como\s+ok|esta\s+(?:correto|ok)|nao\s+e\s+um\s+achado|nao\s+representa\s+(?:uma\s+)?violacao/;
 
+/**
+ * Afirmação de que o código está certo, sem nenhum defeito apontado.
+ *
+ * O anti-finding aparece quando o watchdog comenta em vez de revisar: "o filtro
+ * usa constante tipada e a exclusão não muda a forma da agregação" foi
+ * publicado como `nit`. Só cai quando **não** há marcador de defeito no texto —
+ * "está correto, mas o cálculo perde precisão" continua sendo achado.
+ */
+const VERDICT_PHRASE =
+	/\b(?:esta\s+corret[oa]|esta\s+ok|e\s+corret[oa]|dado\s+do\s+tipo\s+correto|nao\s+muda|nao\s+altera|nao\s+ha\s+(?:problema|defeito|risco)|nao\s+e\s+(?:um\s+)?(?:defeito|problema|bug|risco)|nada\s+a\s+corrigir)\b/;
+
+/** Marcadores de que o texto aponta defeito (não veredito). */
+const DEFECT_MARKER =
+	/\b(?:bug|erro|falha|falho|incorret|errad|inconsisten|diverg|risco|perde|perda|quebra|viola|violac|ausente|falta|ignora|descarta|sobrescreve|regride|trava|duplica|vaza|orfao|orfaos)\b|\bnao\s+(?:trata|valida|verifica|confere|limpa|cancela|atualiza|propaga|replica|cobre|filtra|inclui|exclui|considera|honra|respeita|encerra|estende)\b/;
+
+/**
+ * Achado que confessa não ter verificado nada.
+ *
+ * "nenhuma outra camada de UI foi verificada nesta revisão" é declaração de
+ * cobertura, não defeito — o lacuna pertence ao `checks`/`skipped`, não à
+ * triagem.
+ */
+const INCONCLUSIVE_CLAIM =
+	/\bnao\s+(?:foi|foram)\s+(?:verificad|avaliad|checad|analisad|inspecionad)[oa]s?\b|\bnao\s+foi\s+possivel\s+(?:verificar|conferir|analisar|avaliar)\b|\bnenhuma\s+(?:outra\s+)?(?:camada|parte|area|superficie)\b|\bfora\s+do\s+alcance\s+desta\s+revisao\b/;
+
 /** Afirmação de ausência ("não existe X", "nenhum script"). */
 const ABSENCE_CLAIM =
 	/\b(?:nao existe|nao ha|nenhum|nenhuma|sem script|nao encontrad[oa])\b/;
@@ -140,11 +166,23 @@ function hasEvidence(finding: Finding): boolean {
 function positiveVerdictRejection(
 	finding: Finding,
 ): { reason: AdjudicationReason; detail?: string } | undefined {
-	if (!POSITIVE_VERDICT.test(claimText(finding))) return undefined;
-	return {
-		reason: "veredito-positivo",
-		detail: "texto contém veredito positivo; o resultado pertence ao checklist",
-	};
+	const text = claimText(finding);
+	const verdict = POSITIVE_VERDICT.test(text) || VERDICT_PHRASE.test(text);
+	// Marcador de defeito reabre o caso: "está correto no `where`, mas o
+	// `groupBy` perde a ordem" continua sendo achado.
+	if (verdict && !DEFECT_MARKER.test(text)) {
+		return {
+			reason: "veredito-positivo",
+			detail: "texto afirma que o código está correto e não aponta defeito",
+		};
+	}
+	if (INCONCLUSIVE_CLAIM.test(text)) {
+		return {
+			reason: "inconclusivo",
+			detail: "texto declara o que não foi verificado; lacuna pertence ao checklist/skipped",
+		};
+	}
+	return undefined;
 }
 
 /**
@@ -406,6 +444,8 @@ function reasonLabel(reason: AdjudicationReason, count: number): string {
 			return `${count} com linha inexistente`;
 		case "veredito-positivo":
 			return `${count} com veredito positivo`;
+		case "inconclusivo":
+			return `${count} inconclusivo(s)`;
 		case "ausencia-sem-prova":
 			return `${count} de ausência sem prova`;
 		case "filtro-sem-prova":

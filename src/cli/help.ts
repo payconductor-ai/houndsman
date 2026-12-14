@@ -47,6 +47,7 @@ Flags do prepare/finalize:
   --worktree <path>   Revisa em um worktree já existente
   --clean             Descarta findings brutos do staging anterior
   --full              Força review completo (ignora o modo incremental)
+  --force             Permite re-executar uma variante já finalizada
   --no-context        Não coleta o contexto da PR via gh
   --no-jev            Desativa a pré-análise Jev
   --no-ast            Desativa a análise estática (tree-sitter)
@@ -90,6 +91,7 @@ Flags:
   --fail-on-blocking   Exit 1 se houver bloqueantes (com --finalize)
   --clean              Descarta findings brutos do staging anterior
   --full               Força review completo (ignora o modo incremental)
+  --force              Permite re-executar uma variante já finalizada
   --no-context         Não coleta o contexto da PR via gh
   --no-jev             Desativa a pré-análise Jev
   --no-ast             Desativa a análise estática (tree-sitter)
@@ -289,6 +291,8 @@ Flags:
   --no-retry          Não repete saída inválida
   --no-checklist      Sem a passada extra de fluxos/invariantes não verificados
   --no-second-opinion Sem a passada adversarial do revisor de fluxo
+  --full              Força review completo (ignora o modo incremental)
+  --force             Permite re-executar uma variante já finalizada
   --fail-on-blocking  Exit 1 se houver bloqueantes
 
 Depois do hunt: \`houndsman resume\` (resumo final) e \`houndsman findings list --json\`

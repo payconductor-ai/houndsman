@@ -300,4 +300,83 @@ describe("general fatiado (prepare/finalize)", () => {
 			repo.cleanup();
 		}
 	}, 30_000);
+
+	test("`--full` numa variante finalizada é recusado (e `--force` libera)", async () => {
+		const repo = makeBigRepo();
+		const originalCwd = process.cwd();
+		const originalHome = process.env.HOUNDSMAN_HOME;
+		let storage: SQLiteStorageProvider | null = null;
+		try {
+			process.env.HOUNDSMAN_HOME = join(repo.cwd, ".home");
+			process.chdir(repo.cwd);
+			storage = new SQLiteStorageProvider(join(repo.cwd, "houndsman.db"));
+			const record = storage.getOrCreateReview({
+				repo: resolveRepoIdentity(),
+				branch: "main",
+				slug: "main",
+			});
+			const opts = {
+				...defaultOptions(),
+				base: repo.base,
+				head: "HEAD",
+				noJev: true,
+			};
+
+			let ctx = reviewContext(storage, record);
+			await prepare(ctx, fakeHoundsmanConfig, opts);
+			const chunks = ctx.work.readChunks<GeneralPlan>()?.chunks ?? [];
+			for (const chunk of chunks) {
+				writeReport(ctx.work.findingFile(chunk.id), {
+					watchdogId: chunk.id,
+					reviewedFiles: [...chunk.files, ...chunk.skim],
+					skipped: [],
+					findings: [],
+				});
+			}
+			writeReport(ctx.work.findingFile("general"), {
+				watchdogId: "general",
+				reviewedFiles: [],
+				skipped: [],
+				findings: [],
+			});
+			writeReport(ctx.work.findingFile("alpha"), {
+				watchdogId: "alpha",
+				reviewedFiles: chunks.flatMap((chunk) => chunk.files),
+				skipped: [],
+				findings: [
+					{
+						rule: "Promover: não usar console em produção",
+						severity: "attention",
+						file: chunks[0]?.files[0] ?? "src/alpha/file0.ts",
+						line: 1,
+						message: "Log de debug no caminho de produção.",
+						action: "Remover o log.",
+					},
+				],
+			});
+			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
+			const result = finalize(ctx, fakeHoundsmanConfig, opts);
+			expect(result.blockers + result.attention).toBeGreaterThan(0);
+
+			// Re-executar substituiria o resultado (26 achados → 21, na prática).
+			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
+			await expect(
+				prepare(ctx, fakeHoundsmanConfig, { ...opts, full: true }),
+			).rejects.toThrow(/já foi finalizada/);
+
+			// `--force` é a saída explícita para re-executar a mesma variante.
+			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
+			const forced = await prepare(ctx, fakeHoundsmanConfig, {
+				...opts,
+				full: true,
+				force: true,
+			});
+			expect(forced.messages.join("\n")).not.toContain("já foi finalizada");
+		} finally {
+			process.env.HOUNDSMAN_HOME = originalHome;
+			process.chdir(originalCwd);
+			storage?.close();
+			repo.cleanup();
+		}
+	}, 30_000);
 });

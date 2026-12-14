@@ -46,6 +46,7 @@ import { systemClock } from "../services/clock";
 import { anchorReports, severityAnchoringMessages } from "../severity";
 import type { Rule } from "../types";
 import { findWatchdog } from "../watchdog-registry";
+import { carryOverAnchored } from "./anchored-carryover";
 import { mergeCarryover } from "./carryover";
 import type { ReviewContext } from "./review-context";
 import type { ReviewOptions } from "./review-options";
@@ -397,14 +398,35 @@ export class FinalizePipeline {
 		// O dedupe recebe o leitor: a camada por âncora precisa do conteúdo para
 		// reconhecer dois achados emergentes apontando o mesmo trecho.
 		const deduped = dedupeFindingsWithStats(reports, { readFile });
-		const merged = mergeCarryover(deduped.findings, classification.carryover ?? []);
+		// Achado que continua no código não desaparece só porque o watchdog não o
+		// re-reportou: enquanto a âncora existir, ele volta para a triagem. Sem
+		// isso, re-executar a mesma variante "resolvia" 70% dos achados sem que
+		// ninguém tivesse corrigido nada.
+		const carried = carryOverAnchored(
+			ctx.storage.readFindings(ctx.review.id),
+			readFile,
+			{
+				deleted: new Set(classification.deleted ?? []),
+				headSha: classification.headSha,
+			},
+		);
+		const merged = mergeCarryover(deduped.findings, [
+			...(classification.carryover ?? []),
+			...carried,
+		]);
+		if (carried.length > 0) {
+			messages.push(
+				`Preservados: ${carried.length} achado(s) do ciclo anterior com o trecho ancorado ainda presente (não re-reportados nesta passada).`,
+			);
+		}
 		const emitted = reports.reduce((sum, report) => sum + report.findings.length, 0);
 		const collapsed = emitted - deduped.findings.length;
 		if (collapsed > 0) {
 			messages.push(
 				`Dedupe: ${emitted} achado(s) emitido(s) → ${deduped.findings.length} único(s) ` +
 					`(${deduped.stats.collapsedByRule} por regra+arquivo, ` +
-					`${deduped.stats.collapsedByAnchor} por trecho).`,
+					`${deduped.stats.collapsedByAnchor} por trecho, ` +
+					`${deduped.stats.collapsedByCause} por causa).`,
 			);
 		}
 		// Paráfrases entre watchdogs NÃO são mescladas automaticamente: o mesmo

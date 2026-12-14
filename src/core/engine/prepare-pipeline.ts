@@ -622,6 +622,25 @@ export class PreparePipeline {
 		// Marca o commit revisado e decide entre completo, incremental ou no-op.
 		const headSha = ctx.git.resolveSha(opts.head);
 		const previous = ctx.storage.readFindings(ctx.review.id);
+		// Re-executar uma variante já finalizada substitui o resultado anterior
+		// (artefatos e triagem) sem histórico. Recusar é mais honesto que perder
+		// 26 achados — inclusive bloqueantes — em silêncio.
+		if (opts.full && !opts.force && previous) {
+			const status = ctx.storage.getReview(ctx.review.id)?.status;
+			const present = Object.values(previous.findings).filter(
+				(finding) => finding.present,
+			).length;
+			if (status === "review_done" && present > 0) {
+				const label =
+					ctx.review.variant ?? shortSha(ctx.review.reviewedSha ?? "");
+				throw new Error(
+					`A variante '${label}' já foi finalizada com ${present} achado(s) presentes. ` +
+						"Re-executar `--full` aqui substituiria esse resultado sem histórico. " +
+						`Use um \`--variant\` novo (ex.: '${label}-2') para uma run nova, ` +
+						"`--finalize` para reconsolidar os relatórios atuais, ou `--full --force` se a substituição for intencional.",
+				);
+			}
+		}
 		const scope = await new ReviewScopeResolver(
 			opts,
 			config,

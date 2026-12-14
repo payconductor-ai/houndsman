@@ -120,8 +120,11 @@ A severidade é **derivada**, não escolhida pelo watchdog:
   *Escopo do diff (símbolos alterados)* no brief. Código fora delas é contexto — não é
   achado desta revisão. Se a alteração quebra código não alterado, ancore o finding na
   linha alterada que causou o problema.
-- **Veredito positivo não é finding.** “não há violação”, “verificada como ok” e
-  “está correto” pertencem a `rules`/`checks`; o motor descarta finding com esse texto.
+- **Veredito positivo não é finding.** “não há violação”, “verificada como ok”,
+  “está correto” e “nada a corrigir” pertencem a `rules`/`checks`; o motor descarta finding
+  com esse texto (e também o que afirma que o código está certo sem apontar defeito nenhum).
+- **Lacuna de cobertura não é finding.** “nenhuma outra camada foi verificada”, “não foi
+  possível conferir” — isso vai para `skipped`/`checks`, não para a triagem.
 - **Ausência exige prova.** “não existe X”/“nenhum script” precisa de `evidence` com o
   trecho ou a busca que comprova — e, se o arquivo está no brief, leia antes de concluir.
 - **Filtro que nunca casa** exige citar o valor gravado no caminho de criação

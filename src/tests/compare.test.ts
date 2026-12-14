@@ -295,6 +295,29 @@ describe("buildComparison", () => {
 		const markdown = renderComparison(buildComparison(left, right));
 		expect(markdown).toContain("| Achados / 10 revisados | 2.00 | 0.50 | — |");
 	});
+
+	test("avisa quando A e B revisaram commits diferentes", () => {
+		const left: ReviewSnapshot = {
+			...snapshot("cli6", []),
+			headSha: "d13d43338b1756ffb345cd39f2fb293e068f19d2",
+		};
+		const right: ReviewSnapshot = {
+			...snapshot("cli9", []),
+			headSha: "d8794f9f9a942c70d8188eaa8701ebfec9291e99",
+		};
+		const markdown = renderComparison(buildComparison(left, right));
+		expect(markdown).toContain("A `d13d433` · B `d8794f9`");
+		expect(markdown).toContain("commits diferentes");
+	});
+
+	test("mesmo commit em A e B não gera aviso", () => {
+		const sha = "d8794f9f9a942c70d8188eaa8701ebfec9291e99";
+		const left: ReviewSnapshot = { ...snapshot("A", []), headSha: sha };
+		const right: ReviewSnapshot = { ...snapshot("B", []), headSha: sha };
+		const markdown = renderComparison(buildComparison(left, right));
+		expect(markdown).toContain("**Commits:** `d8794f9`");
+		expect(markdown).not.toContain("commits diferentes");
+	});
 });
 
 describe("--variant", () => {

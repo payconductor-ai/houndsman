@@ -466,6 +466,57 @@ describe("adjudicateReports — propagação", () => {
 	});
 });
 
+describe("adjudicateReports — anti-achado e inconclusivo", () => {
+	test("veredito sem defeito apontado é descartado (texto real do cli10)", () => {
+		const veredito = finding({
+			line: 11,
+			severity: "nit",
+			message:
+				"O filtro ne(charges.status, ChargeStatus.Scheduled) usa constante tipada do enum em coluna enum/pg e é aplicado no banco (where + groupBy), dado do tipo correto; a exclusão não muda a forma da agregação.",
+			action: "Nada a corrigir.",
+		});
+
+		const result = adjudicateReports([report([veredito])], options());
+
+		expect(result.rejected).toEqual([
+			{
+				watchdogId: "api",
+				file: "src/a.ts",
+				rule: veredito.rule,
+				line: 11,
+				reason: "veredito-positivo",
+				detail: "texto afirma que o código está correto e não aponta defeito",
+			},
+		]);
+	});
+
+	test("mesmo veredito com um defeito no texto é mantido", () => {
+		const kept = finding({
+			line: 11,
+			message:
+				"O filtro usa constante tipada e está correto no `where`, mas o `groupBy` perde a ordem canônica e a agregação diverge.",
+		});
+
+		const result = adjudicateReports([report([kept])], options());
+
+		expect(result.rejected).toEqual([]);
+		expect(result.reports[0]?.findings).toEqual([kept]);
+	});
+
+	test("achado que confessa não ter verificado é descartado", () => {
+		const inconclusivo = finding({
+			line: 11,
+			severity: "suggestion",
+			message:
+				"`ChargeStatus.Scheduled` foi adicionado ao enum e o client já oferece o filtro, mas nenhuma outra camada de UI de pedidos foi verificada nesta revisão.",
+		});
+
+		const result = adjudicateReports([report([inconclusivo])], options());
+
+		expect(result.rejected.map((item) => item.reason)).toEqual(["inconclusivo"]);
+	});
+});
+
 describe("speculativeActions", () => {
 	test("detecta ação que publica a dúvida e ignora correção objetiva", () => {
 		const speculative = finding({

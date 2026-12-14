@@ -250,7 +250,25 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
 - **Premissa exige prova.** `core/adjudication.ts` descarta “o valor nunca é
   gravado/recebido” sem evidência do **caminho de escrita** (`insert`/`update`; o default do
   schema não prova) e “array/lista vazia deriva X” sem o trecho da ordem das regras. Achado de
-  comportamento pré-existente só vale se o diff alterar a regra.- **Env é fonte única e prefixado.** Chaves de integração usam `HOUNDSMAN_`
+  comportamento pré-existente só vale se o diff alterar a regra.
+- **Env é fonte única e prefixado.** Chaves de integração usam `HOUNDSMAN_`
+  (`HOUNDSMAN_DEEP_SEEK_API_KEY`, `HOUNDSMAN_OPENAI_API_KEY`,
+  `HOUNDSMAN_ANTHROPIC_API_KEY`, `HOUNDSMAN_TYPE_SAFE_API_KEY`, `HOUNDSMAN_HOME`).
+  Só variáveis nativas do SO/CI (`LOCALAPPDATA`, `XDG_DATA_HOME`, `NO_COLOR`, `TERM`, `CI`)
+  mantêm o nome global. Mesmo ambiente em `src/core/env.ts`.
+- **Anti-achado e lacuna não são achado.** Veredito positivo (“está correto”, “nada a
+  corrigir”) só cai quando o texto **não** traz marcador de defeito — “está correto no `where`,
+  mas o `groupBy` perde a ordem” continua sendo achado. “Não foi verificado”/“nenhuma outra
+  camada” cai como `inconclusivo`: lacuna pertence ao `checks`/`skipped`, não à triagem.
+- **Dedupe por causa.** Terceira camada do dedupe (`sameRootCause`): mesmo arquivo, ±3 linhas
+  e remédio praticamente igual (`action`, ≥60% de sobreposição) ⇒ um achado, mesmo com regras
+  diferentes. Símbolo citado ou mensagem parecida **não** bastam: atomicidade × efeitos do dono
+  citam o mesmo `OrderStatusUpdater` na mesma linha e são dois defeitos.
+- **Achado ancorado não desaparece.** `core/engine/anchored-carryover.ts`: no `--finalize`, o
+  achado anterior cujo trecho ancorado continua no arquivo (mesmo commit) volta para a triagem —
+  ausência no relatório novo não é prova de correção. A âncora inclui as linhas de contexto, então
+  um guard adicionado logo acima invalida o casamento. `--full` numa variante já finalizada é
+  **recusado** (use `--variant` novo, `--finalize` ou `--full --force`).
 - **Evidência não confirmada não descarta.** O trecho citado é conferido de forma **tolerante**
   (literal → linha citada → maioria dos identificadores) e, quando não aparece no arquivo, o
   achado continua com `evidenceUnverified` + aviso no `resume`/manifesto. Exigir literalidade
@@ -266,11 +284,7 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   aviso (`skippedIsFragile`, por **razão**, com piso de 3).
 - **O funil é auditável.** `manifest.ingestion` fecha `bruto = persistido + dropped`, cada
   descarte com motivo, e o `review-resume.md` repete o funil quando algo caiu. Perda
-  invisível de 31% dos achados era o pior defeito do harness.- **Env é fonte única e prefixado.** Chaves de integração usam `HOUNDSMAN_`
-  (`HOUNDSMAN_DEEP_SEEK_API_KEY`, `HOUNDSMAN_OPENAI_API_KEY`,
-  `HOUNDSMAN_ANTHROPIC_API_KEY`, `HOUNDSMAN_TYPE_SAFE_API_KEY`, `HOUNDSMAN_HOME`).
-  Só variáveis nativas do SO/CI (`LOCALAPPDATA`, `XDG_DATA_HOME`, `NO_COLOR`, `TERM`, `CI`)
-  mantêm o nome global. Mesmo ambiente em `src/core/env.ts`.
+  invisível de 31% dos achados era o pior defeito do harness.
 - Comandos que produzem efeito (log/exit) ficam em `cli/`; `core/` devolve dados.
 - **Saída visual centralizada.** `core/logging` expõe a classe `Logger` e a instância
   `logger` (chalk/ora), usada por `cli/` e `server/`. Módulos de negócio do
