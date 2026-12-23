@@ -13,6 +13,7 @@ import { type JevCandidatesFile, JevCandidatesStore, parseCandidates } from "../
 import {
 	BUSINESS_BRIEF_FILE,
 	BUSINESS_SUMMARY_FILE,
+	REQUIREMENTS_FILE,
 	TECHNICAL_SUMMARY_FILE,
 } from "../paths";
 import type {
@@ -21,6 +22,7 @@ import type {
 	ManifestBusiness,
 } from "../renderers/manifest-writer";
 import { type ContextSummary, parseContextSummary } from "../report-builder";
+import { parseRequirementsFile, type RequirementsFile } from "../requirements";
 import type { ReviewRecord, StorageProvider } from "../storage/types";
 import type { ReviewWorkArea } from "../storage/work-area";
 import {
@@ -190,6 +192,13 @@ export class RunArtifacts {
 					this.review.headSha ?? this.review.reviewedSha,
 				)
 			: null;
+	}
+
+	/** Documento de requisitos lido pelo `prepare`; `null` quando ausente. */
+	requirements(): RequirementsFile | null {
+		return parseRequirementsFile(
+			this.storage.readArtifact(this.review.id, REQUIREMENTS_FILE)?.content,
+		);
 	}
 
 	/** Pontos técnicos persistidos pelo `prepare`; `null` quando ausentes. */

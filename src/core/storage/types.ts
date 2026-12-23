@@ -111,6 +111,7 @@ export type ArtifactKind =
 	| "context-summary"
 	| "business"
 	| "business-brief"
+	| "requirements"
 	| "finding-report"
 	| "resume"
 	| "technical"

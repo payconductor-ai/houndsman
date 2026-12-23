@@ -15,6 +15,7 @@ import { AiBusinessSummarizer } from "../ai/features/business-summarizer";
 import { AiClassifier } from "../ai/features/classifier";
 import { AiContextSummarizer } from "../ai/features/context-summarizer";
 import { AiPreAnalyzer } from "../ai/features/pre-analyzer";
+import { AiRequirementsReader } from "../ai/features/requirements-reader";
 import { AiTechnicalSummarizer } from "../ai/features/technical-summarizer";
 import type { BriefPromptInput } from "../ai/prompts/brief";
 import { briefInstructions, briefPrompt } from "../ai/prompts/brief";
@@ -78,8 +79,10 @@ import {
 	BUSINESS_SUMMARY_FILE,
 	displayPath,
 	OUTPUT_FORMAT_PATH,
+	REQUIREMENTS_FILE,
 	TECHNICAL_SUMMARY_FILE,
 } from "../paths";
+import { requirementContextOf } from "../pr-context";
 import { type PrepareStageTiming, renderPrepareReport } from "../prepare-report";
 import { ProjectConfig } from "../project-config";
 import { detectPropagation, detectPropagationGaps } from "../propagation";
@@ -91,6 +94,14 @@ import {
 	ManifestWriter,
 } from "../renderers/manifest-writer";
 import type { ContextSummary } from "../report-builder";
+import {
+	findRequirementCandidates,
+	parseRequirementsFile,
+	type RequirementContext,
+	type RequirementKind,
+	type RequirementsFile,
+	requirementsKey,
+} from "../requirements";
 import {
 	aiParamsHashOf,
 	CORE_VERSION,
@@ -139,6 +150,7 @@ export type PrepareStage =
 	| "impact"
 	| "jev"
 	| "context"
+	| "requirements"
 	| "business"
 	| "technical"
 	| "ai-plans"
@@ -657,9 +669,36 @@ async function runOptionalStage<T>(
 	return enabled ? runStage(onProgress, stage, run) : run();
 }
 
+/** Conteúdo comparável dos requisitos de uma run (vazio sem itens). */
+function requirementsText(file: RequirementsFile | null): string {
+	return (file?.items ?? []).map((item) => `${item.kind}:${item.quote}`).join("\n");
+}
+
+/** O que foi encontrado, para o log do prepare. */
+function requirementsMessage(file: RequirementsFile): string[] {
+	if (file.documents.length === 0) {
+		return file.candidates.length > 0
+			? [
+					`Documento de requisitos: nenhum lido entre ${file.candidates.length} candidato(s).`,
+				]
+			: [];
+	}
+	const count = (kind: RequirementKind): number =>
+		file.items.filter((item) => item.kind === kind).length;
+	return [
+		`Documento de requisitos: ${file.documents.join(", ")} (${count("rule")} regra(s), ` +
+			`${count("limit")} limite(s) declarado(s), ${count("out-of-scope")} fora do escopo).`,
+		...(file.truncated
+			? [`Documento lido só em parte, por tamanho: ${file.truncated.join(", ")}.`]
+			: []),
+	];
+}
+
 /** Passo 1 — descobre os arquivos e grava briefs + manifesto. */
 export class PreparePipeline {
 	private readonly artifacts: RunArtifacts;
+	/** Documento de requisitos desta run (preenchido antes da intenção). */
+	private requirements: RequirementsFile | null = null;
 
 	constructor(
 		private readonly ctx: ReviewContext,
@@ -866,7 +905,17 @@ export class PreparePipeline {
 		const businessDomains = activeIds
 			.filter((id) => id !== GENERAL_WATCHDOG_ID)
 			.map((id) => ({ id, name: findWatchdog(config, id)?.name ?? id }));
+		// Sem IA só lista os candidatos: não é uma etapa que valha anunciar.
+		const aiRequirements =
+			ai && !opts.noAi ? new AiRequirementsReader(ai).enabled : false;
+		this.requirements = await runOptionalStage(
+			timedProgress,
+			aiRequirements,
+			"requirements",
+			() => this.resolveRequirements(context, headSha),
+		);
 		const businessInput = {
+			requirements: this.requirements.items,
 			classification,
 			context,
 			ast: astAnalyses,
@@ -1072,6 +1121,7 @@ export class PreparePipeline {
 				"Sem contexto da PR (rode `bun run houndsman context` antes, se houver PR).",
 			);
 		}
+		messages.push(...requirementsMessage(this.requirements));
 		const businessSummary = summarizeBusiness(business);
 		messages.push(
 			businessResult.reused
@@ -1371,6 +1421,10 @@ export class PreparePipeline {
 						})
 					: undefined,
 			changedScope: args.classification.changedScope,
+			requirements:
+				args.def.id === GENERAL_WATCHDOG_ID
+					? this.requirements?.items
+					: undefined,
 		});
 		const content = `${brief}\n`;
 		work.writeBrief(args.id, content);
@@ -1454,6 +1508,7 @@ export class PreparePipeline {
 			outputFormatPath: this.outputFormatPathFor(),
 			worktree: ctx.review.worktreePath,
 			business: args.business ?? null,
+			requirements: this.requirements?.items,
 			deleted: args.classification.deleted,
 			context: args.context,
 			boundaries: groupBoundaries(args.plan, args.astImpact),
@@ -1679,6 +1734,88 @@ export class PreparePipeline {
 	}
 
 	/**
+	 * Documento de requisitos da PR: candidatos sempre; leitura só com IA.
+	 *
+	 * Lê os arquivos no commit revisado, não no disco. A leitura do mesmo commit com
+	 * os mesmos candidatos é reaproveitada entre variantes.
+	 */
+	private async resolveRequirements(
+		summary: ContextSummary | null,
+		headSha: string,
+	): Promise<RequirementsFile> {
+		const { ctx, config, opts } = this;
+		const ai = this.deps.ai;
+		const enabled = new ProjectConfig(config).aiFeatures.requirements;
+		const context: RequirementContext = {
+			...requirementContextOf(
+				ctx.work.readContextRaw() ??
+					ctx.storage.readArtifact(ctx.review.id, "context.json")?.content ??
+					null,
+			),
+			branch: ctx.review.branch,
+			summary:
+				[summary?.objective, summary?.motivation].filter(Boolean).join(" ") ||
+				undefined,
+		};
+		const changedFiles = enabled ? ctx.git.changedFiles(opts.base, opts.head) : [];
+		const candidates = enabled
+			? findRequirementCandidates({
+					changedFiles,
+					repoFiles: ctx.git.listFilesAt(headSha),
+					context,
+					folders: config.requirementPaths,
+				})
+			: [];
+		const sourceKey = requirementsKey(headSha, candidates);
+		const file: RequirementsFile = {
+			version: 1,
+			// Vazio até a leitura dar certo: falha não vira "sem requisitos" no cache.
+			sourceKey: "",
+			candidates,
+			documents: [],
+			items: [],
+		};
+		if (candidates.length > 0 && ai && !opts.noAi) {
+			const cached = opts.refreshIntent
+				? null
+				: this.findCachedRequirements(sourceKey);
+			const reading =
+				cached ??
+				(await new AiRequirementsReader(ai).read({
+					context,
+					changedFiles,
+					candidates,
+					readFile: (path) => ctx.git.readFileAt(headSha, path),
+				}));
+			if (reading) {
+				file.documents = reading.documents;
+				file.items = reading.items;
+				if (reading.truncated?.length) file.truncated = reading.truncated;
+				file.sourceKey = sourceKey;
+			}
+		}
+		ctx.storage.writeArtifact(ctx.review.id, {
+			name: REQUIREMENTS_FILE,
+			kind: "requirements",
+			content: `${JSON.stringify(file, null, 2)}\n`,
+		});
+		return file;
+	}
+
+	/** Leitura já feita para o mesmo commit e os mesmos candidatos. */
+	private findCachedRequirements(sourceKey: string): RequirementsFile | null {
+		const { ctx } = this;
+		for (const candidate of ctx.storage.listReviews(ctx.review.repoKey)) {
+			if (candidate.branch !== ctx.review.branch) continue;
+			const file = parseRequirementsFile(
+				ctx.storage.readArtifact(candidate.id, REQUIREMENTS_FILE)?.content,
+			);
+			if (file?.sourceKey === sourceKey) return file;
+		}
+		return null;
+	}
+
+	/**
 	 * Modelo de intenção (Passo 1.4): determinístico sempre, IA quando disponível.
 	 * O brief do passo fica no staging para a skill (subagente) ou o `hunt` (maki).
 	 *
@@ -1741,6 +1878,12 @@ export class PreparePipeline {
 			docs,
 			// Fatos globais: o modelo de intenção não pode contradizer o projeto.
 			facts: new ProjectConfig(config).facts,
+			requirements: input.requirements,
+			requirementCandidates:
+				// Ninguém leu os candidatos no prepare: quem fizer a intenção lê.
+				this.requirements?.sourceKey === ""
+					? this.requirements.candidates
+					: undefined,
 			context: input.context,
 		});
 		ctx.work.writeBusinessBrief(brief.trimEnd());
@@ -1785,6 +1928,13 @@ export class PreparePipeline {
 					metadata?: { configHash?: unknown };
 				};
 				if (parsedManifest.metadata?.configHash !== configHash) continue;
+				// Intenção montada com outros requisitos não vale para esta run.
+				const source = parseRequirementsFile(
+					ctx.storage.readArtifact(candidate.id, REQUIREMENTS_FILE)?.content,
+				);
+				if (requirementsText(source) !== requirementsText(this.requirements)) {
+					continue;
+				}
 				const summary = parseBusinessSummary(raw, "reviewer", input.headSha);
 				if (
 					!summary ||

@@ -75,6 +75,8 @@ export type HoundsmanAiFeatures = {
 	context?: boolean;
 	/** Reconstrói a intenção da PR (`business-summary`) antes dos watchdogs. */
 	business?: boolean;
+	/** Localiza e lê o documento de requisitos da PR (PRD, spec, RFC). */
+	requirements?: boolean;
 	/** Enriquece os briefs com um plano de revisão sugerido. */
 	brief?: boolean;
 	/** Gera os pontos técnicos estruturais do resumo final. */
@@ -263,6 +265,11 @@ export type HoundsmanConfig<TId extends string = string> = {
 	 * reportado — o watchdog registra a dúvida em `action` em vez de acusar.
 	 */
 	facts?: readonly string[];
+	/**
+	 * Pastas dos documentos de requisitos (ex.: `["docs/specs"]`). Opcional: ajuda a
+	 * achar o documento quando a PR não o altera nem o cita.
+	 */
+	requirementPaths?: readonly string[];
 	/** Docs sempre incluídos nos briefs (default: `DEFAULT_ALWAYS_INCLUDE_DOCS`). */
 	alwaysIncludeDocs?: readonly string[];
 	/** Limites de triage para PRs grandes (default: `DEFAULT_MAX_FILES_PER_BRIEF`). */

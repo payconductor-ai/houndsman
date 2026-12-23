@@ -12,6 +12,7 @@ import type { BusinessSummary } from "./business-summary";
 import type { ChangedScope } from "./changed-scope";
 import type { FlowContext } from "./flow-context";
 import type { JevRuleSpec } from "./jev/jev-types";
+import type { RequirementItem } from "./requirements";
 
 /** Severidade de um achado. `blocking` bloqueia o merge. */
 export type Severity = "blocking" | "attention" | "suggestion" | "nit";
@@ -170,6 +171,8 @@ export type WatchdogRenderArgs = {
 	ast?: readonly AstFileBrief[];
 	/** Plano de revisão sugerido por IA (nunca substitui as regras). */
 	aiPlan?: BriefPlan;
+	/** Itens do documento de requisitos (só no revisor de fluxo). */
+	requirements?: readonly RequirementItem[];
 	/** Modelo de intenção da PR (negócio) — insumo do revisor `general`. */
 	business?: BusinessSummary;
 	/** Caminho do `business-summary.json` no staging (versão canônica). */

@@ -176,12 +176,13 @@ export class ProjectConfig<TId extends string = string> {
 		return value !== undefined && value > 0 ? value : undefined;
 	}
 
-	/** Features resolvidas com defaults (`context`/`business`/`brief`/`technical` ligadas). */
+	/** Features resolvidas com defaults (`context`/`business`/`requirements`/`brief`/`technical` ligadas). */
 	get aiFeatures(): Required<HoundsmanAiFeatures> {
 		const features = this.ai.features ?? {};
 		return {
 			context: features.context !== false,
 			business: features.business !== false,
+			requirements: features.requirements !== false,
 			brief: features.brief !== false,
 			technical: features.technical !== false,
 			classification: features.classification === true,

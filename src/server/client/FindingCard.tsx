@@ -239,6 +239,8 @@ export function FindingCard({
 								{finding.verification.disputed
 									? "sem acordo"
 									: finding.verification.verdict}
+								{finding.verification.declaredLimit &&
+									" · limite declarado"}
 								)
 							</summary>
 							<div class="action-text">

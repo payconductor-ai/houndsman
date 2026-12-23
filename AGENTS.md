@@ -83,6 +83,7 @@ src/
 │   ├── run-metadata.ts      # hashes de comparabilidade (config/brief/intent/checklist)
 │   ├── config.ts            # contrato HoundsmanConfig + defineHoundsmanConfig
 │   ├── business-summary.ts  # intenção da PR (fluxos/invariantes/contratos)
+│   ├── requirements.ts      # documento de requisitos da PR (localizar, conferir, relacionar)
 │   ├── builtins.ts          # watchdogs embutidos (general) + merge do consumidor
 │   ├── config-loader.ts     # descobre/carrega houndsman.config.* em runtime
 │   ├── project-config.ts    # defaults resolvidos + WatchdogRegistry
@@ -186,6 +187,11 @@ local; `skill/` = markdown embarcado; `tests/` = suíte.
   `(repo, branch, headSha)` (mesma config) salvo `--refresh-intent`; `businessScore` deduplica
   itens equivalentes e penaliza fluxo fora do escopo, e o `general` não sobrescreve o intent no
   meio da run. `headSha` é preservado na leitura/parse.
+- **Documento de requisitos orienta, limite declarado não absolve.** O `prepare` procura o
+  documento (`.md` alterado na PR → citado na descrição → parecido com o contexto), e a IA extrai
+  regras, limites e fora de escopo com citação conferida (`core/requirements.ts`). Regra vira
+  invariante; `limit` **nunca** sustenta uma retirada na verificação (`settleVerdict`), só marca
+  o achado (`declaredLimit`).
 - **Decisão só suprime com proveniência.** Cada item de `decisions` carrega `provenance`:
   `declared` (autor/descrição), `verified` (exige `evidence`) ou `inferred` (dedução do
   código). `inferred` — e `verified` sem prova, rebaixado no parse — é renderizado como

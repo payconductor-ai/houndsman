@@ -53,6 +53,9 @@ export const BUSINESS_SUMMARY_FILE = "business-summary.json";
 /** Brief do passo de intenção (subagente na skill / pré-passe no hunt). */
 export const BUSINESS_BRIEF_FILE = "business-brief.md";
 
+/** Itens do documento de requisitos da PR (regras, limites, fora de escopo). */
+export const REQUIREMENTS_FILE = "requirements.json";
+
 /** Plano de grupos do `general` (PRs muito grandes) — lido pelo runner/finalize. */
 export const CHUNKS_FILE = "chunks.json";
 

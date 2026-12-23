@@ -11,6 +11,11 @@ import { formatRanges } from "../changed-scope";
 import { type Dismissal, similarDismissals } from "../dismissal-memory";
 import { normalizeFindingPath } from "../finding-identity";
 import type { Finding, WatchdogReport } from "../report-builder";
+import {
+	type RequirementItem,
+	relatedRequirements,
+	requirementPlace,
+} from "../requirements";
 import { systemClock } from "../services/clock";
 import { SEVERITY_ORDER } from "../types";
 import { REMOVAL_VERDICTS } from "../verdicts";
@@ -88,6 +93,8 @@ export type FindingVerifierOptions = {
 	readFile: (file: string) => string | null;
 	/** Diff de um arquivo contra a base (vazio quando fora da PR). */
 	diffOf: (file: string) => string;
+	/** Itens do documento de requisitos da PR. */
+	requirements?: readonly RequirementItem[];
 	/** Descartes anteriores do repositório. */
 	memory?: readonly Dismissal[];
 	/** Sinais determinísticos sobre o achado (escopo, ausência sem prova…). */
@@ -268,7 +275,12 @@ export class FindingVerifier {
 		]);
 		for (const second of answers) {
 			const first = entries.get(second.key);
-			if (first) entries.set(second.key, settleVotes(first, second));
+			if (!first) continue;
+			const declaredLimit = first.declaredLimit ?? second.declaredLimit;
+			entries.set(second.key, {
+				...settleVotes(first, second),
+				...(declaredLimit ? { declaredLimit } : {}),
+			});
 		}
 	}
 
@@ -334,6 +346,10 @@ export class FindingVerifier {
 						...this.lockFlags(finding),
 					],
 					dismissals: similarDismissals(finding, this.options.memory ?? []),
+					requirements: relatedRequirements(
+						finding,
+						this.options.requirements ?? [],
+					),
 				});
 			}
 		}
@@ -419,6 +435,9 @@ export class FindingVerifier {
 			const raw = byId.get(item.id);
 			const target = raw?.duplicateOf ? keyOf.get(raw.duplicateOf) : undefined;
 			const key = keyOf.get(item.id) as string;
+			const limit = item.requirements?.find(
+				(entry) => entry.kind === "limit" && entry.id === raw?.limit,
+			);
 			return {
 				key,
 				file: normalizeFindingPath(item.finding.file),
@@ -432,6 +451,7 @@ export class FindingVerifier {
 							{
 								readFile: this.options.readFile,
 								authorText: this.options.context.authorText,
+								requirements: this.options.requirements,
 							},
 							item.finding,
 						)
@@ -443,6 +463,7 @@ export class FindingVerifier {
 								: `não verificado: ${outcome.error}`,
 							proof: [],
 						}),
+				...(limit ? { declaredLimit: requirementPlace(limit) } : {}),
 				...(target && target !== key ? { duplicateOf: target } : {}),
 			};
 		});

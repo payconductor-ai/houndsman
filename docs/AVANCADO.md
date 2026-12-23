@@ -437,6 +437,38 @@ Revisar só por regra acha padronização — não acha gap de fluxo. Por isso o
    alterados, e audita o fluxo ponta a ponta. Ele sempre pode emitir `Lógica:`/`Domínio:`;
    `blocking` fora de regra exige `scenario` + `evidence` (sem os dois, vira `attention`).
 
+### Documento de requisitos (PRD, spec, RFC)
+
+O diff mostra o que o código faz; o documento de requisitos diz o que ele **deveria** fazer.
+O `prepare` procura esse documento sozinho, do sinal mais forte ao mais fraco:
+
+1. `.md` **alterado na PR**;
+2. `.md` **citado na descrição** da PR (link, caminho ou nome único no repositório);
+3. `.md` do repositório cujo nome se parece com o **contexto da PR** (título, branch, commits,
+   descrição e resumo).
+
+README, changelog, instruções de agentes e pastas ocultas não entram por nome. Com IA, uma chamada
+escolhe entre os candidatos (nenhum serve é uma resposta válida) e outra extrai os itens, cada
+um com `arquivo:linha` e citação literal. A citação é conferida no arquivo do commit revisado: item
+inventado é descartado. O resultado fica em `requirements.json`.
+
+| Item | Como a revisão usa |
+|---|---|
+| **Regra** | Vira invariante. Descumprir é achado; cumprir responde ao achado que reclama dela. |
+| **Limite declarado** | Nunca retira um achado sozinho. O achado fica na triagem com a marca "limite declarado". |
+| **Fora do escopo** | A falta do que ficou de fora não é achado. |
+
+- O `general` recebe todos os itens; o modelo de intenção leva as regras aos demais watchdogs; o
+  verificador recebe só os itens do mesmo assunto de cada achado.
+- Divergência entre código e documento é reportada com os dois lados, porque o documento pode
+  estar desatualizado.
+- Sem IA no prepare, os candidatos vão para o `business-brief.md` e quem faz o passo de intenção
+  os avalia. Sem documento, a revisão segue como antes.
+- São lidos até 3 documentos e 60 mil caracteres; o corte aparece no log do `prepare`.
+- A leitura é reaproveitada no mesmo commit com os mesmos candidatos (`--refresh-intent` refaz).
+- Config opcional: `requirementPaths: ["docs/specs"]` facilita o passo 3;
+  `ai: { features: { requirements: false } }` desliga.
+
 O `general` não é configurável nem pode ser removido: é parte do fluxo, como o escopo do diff.
 Se o consumidor declarar um watchdog com id `general`, os metadados são mesclados ao piso do
 motor e o `doctor` avisa.

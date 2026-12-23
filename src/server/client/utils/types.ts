@@ -53,6 +53,8 @@ export type Finding = {
 		proof?: string[];
 		/** As duas sessões discordaram: fica na lista "Sem acordo". */
 		disputed?: boolean;
+		/** Limite do documento de requisitos que já descreve o problema. */
+		declaredLimit?: string;
 	};
 	execState: ExecState;
 	watchdogIds: string[];

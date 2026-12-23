@@ -22,6 +22,7 @@ import {
 } from "./paths";
 import type { ContextSummary } from "./report-builder";
 import { parseContextSummary } from "./report-builder";
+import type { RequirementContext } from "./requirements";
 import { systemClock } from "./services/clock";
 import { defaultGhRunner, GhClient, type GhRunner } from "./services/gh-client";
 import { GitRepository } from "./services/git-repository";
@@ -188,6 +189,22 @@ export function authorTextOf(raw: string | null): string | undefined {
 		return text.trim() || undefined;
 	} catch {
 		return undefined;
+	}
+}
+
+/** Título, descrição e commits usados para achar o documento de requisitos. */
+export function requirementContextOf(raw: string | null): RequirementContext {
+	if (!raw) return {};
+	try {
+		const context = JSON.parse(raw) as PrContextRaw;
+		if (!context.available) return {};
+		return {
+			title: context.source?.title,
+			body: context.body,
+			commits: context.commits,
+		};
+	} catch {
+		return {};
 	}
 }
 

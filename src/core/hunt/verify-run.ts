@@ -110,6 +110,7 @@ export async function verifyStagedFindings(
 		},
 		scope,
 		readFile,
+		requirements: artifacts.requirements()?.items,
 		diffOf: (file) => diff.byFile.get(file) ?? "",
 		memory:
 			options.memory === false

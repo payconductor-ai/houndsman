@@ -129,6 +129,28 @@ export class GitRepository {
 		return result.ok ? result.stdout : null;
 	}
 
+	/** Arquivos versionados num commit (vazio se o commit não existe). */
+	listFilesAt(sha: string): string[] {
+		return this.nulList(["ls-tree", "-r", "-z", "--name-only", sha]);
+	}
+
+	/** Arquivos da PR que ainda existem no `head` (sem os removidos). */
+	changedFiles(base: string, head: string): string[] {
+		return this.nulList([
+			"diff",
+			"--name-only",
+			"-z",
+			"--diff-filter=d",
+			`${base}...${head}`,
+		]);
+	}
+
+	/** Saída `-z`: nomes com acento ou espaço chegam sem escape. */
+	private nulList(args: string[]): string[] {
+		const result = this.tryRun(args);
+		return result.ok ? result.stdout.split("\0").filter(Boolean) : [];
+	}
+
 	/** `git diff base...head --name-status` cru. */
 	diffNameStatus(base: string, head: string): string {
 		return this.run(["diff", `${base}...${head}`, "--name-status"]);

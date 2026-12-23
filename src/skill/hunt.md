@@ -231,6 +231,7 @@ staging dos subagentes em `<HOUNDSMAN_HOME>/work/<reviewId>/`:
 | `candidates.json` | Indícios da pré-análise Jev (regra + arquivo + confiança) (storage) |
 | `business-summary.json` | Modelo de intenção (fluxos, invariantes, contratos, estados) (staging + storage) |
 | `business-brief.md` | Brief do passo de intenção (staging + storage) |
+| `requirements.json` | Documento de requisitos da PR: candidatos, regras, limites e fora de escopo (storage) |
 | `briefs/<watchdog>.md` | Instruções prontas para cada subagente (staging + storage, para auditoria) |
 | `manifest.json` | Resumo: watchdogs, arquivos, deletados, status, contexto, Jev, orçamento (storage) |
 

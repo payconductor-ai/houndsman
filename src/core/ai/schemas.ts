@@ -194,6 +194,27 @@ export const CandidateSchema = z.object({
 });
 export type AiCandidate = z.infer<typeof CandidateSchema>["candidates"][number];
 
+/** Documentos de requisitos escolhidos entre os candidatos (`d1`, `d2`…). */
+export const RequirementDocumentsSchema = z.object({
+	documents: textList(8, 3).default([]),
+});
+export type RequirementDocuments = z.infer<typeof RequirementDocumentsSchema>;
+
+/** Itens extraídos do documento de requisitos (conferidos depois). */
+export const RequirementItemsSchema = z.object({
+	items: list(
+		z.object({
+			doc: text(8),
+			line: z.number().catch(1),
+			quote: text(400),
+			kind: z.enum(["rule", "limit", "out-of-scope"]).optional().catch(undefined),
+			text: text(300),
+		}),
+		48,
+	).default([]),
+});
+export type RequirementItems = z.infer<typeof RequirementItemsSchema>;
+
 /** Veredito de verificação (confirma/refuta um finding ambíguo). */
 export const VerifySchema = z.object({
 	verdicts: list(

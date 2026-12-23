@@ -109,11 +109,12 @@ Definido em `src/core/config.ts` (pacote) e espelhado em `.houndsman/core/types.
 | `exclusions` | Arquivos que nunca entram na revisão. |
 | `docMappings` | Path → documentação de contexto. |
 | `priorities` | **Opcional** — prioridade por caminho `[{ pattern: RegExp, bonus?: number, maxRiskFromChurn?: number }]`. Risco = `min(churn, maxRiskFromChurn) + bonus`: `bonus` promove caminho crítico e o teto impede que superchurn de caminho de baixa criticidade escale. A primeira regra que casar vence. Ordena o orçamento, o rateio do diff e o recorte do `general`. Sem config: churn puro. |
+| `requirementPaths` | **Opcional** — pastas dos documentos de requisitos (ex.: `["docs/specs"]`). Ajuda a achar o documento quando a PR não o altera nem o cita. |
 | `alwaysIncludeDocs` | Docs sempre presentes nos briefs (default `["AGENTS.md"]`). |
 | `budgets` | **Opcional** — teto de arquivos por brief (`maxFilesPerBrief`, default `40`); o excedente vira "fora do orçamento" (registrar em `skipped`). |
 | `concurrency` | **Opcional** — chamadas Jev simultâneas (`jev`, default `5`). |
 | `ast` | **Opcional** — AST determinístico para TS/JS (`enabled`, `maxFileBytes`, `maxImpactFiles`, `languages`, `aliases`). Default: ligado; falhas são fail-open. |
-| `ai` | **Opcional** — `provider`, `model`, `features`. `context`/`business`/`brief`/`technical` ligadas por default; `classification`/`preAnalysis`/`verify` desligadas. `features.verify: true` liga a confirmação por IA dos findings ambíguos no `findings verify` (requer a chave do provider). |
+| `ai` | **Opcional** — `provider`, `model`, `features`. `context`/`business`/`requirements`/`brief`/`technical` ligadas por default; `classification`/`preAnalysis`/`verify` desligadas. `features.verify: true` liga a confirmação por IA dos findings ambíguos no `findings verify` (requer a chave do provider). |
 | `hunt` | **Opcional** — harness local (`model`, `concurrency`, `timeoutMs`, `retries`, `binaryPath`, `enabled`). Só afeta `houndsman hunt`; a skill não depende. |
 
 > O motor **não contém** ids, paths ou regras do projeto — tudo chega por `HoundsmanConfig`,

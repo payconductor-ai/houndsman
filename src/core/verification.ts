@@ -11,6 +11,7 @@
 import { hashKey, normalizeLine } from "./finding-anchor";
 import { normalizeFindingPath } from "./finding-identity";
 import type { Finding, WatchdogReport } from "./report-builder";
+import { isAt, quotesLimit, type RequirementItem } from "./requirements";
 import {
 	type FindingVerification,
 	isVerdict,
@@ -51,6 +52,8 @@ export type VerificationEntry = {
 	missing?: string;
 	/** As duas sessões responderam e discordaram sobre retirar o achado. */
 	disputed?: boolean;
+	/** Limite do documento de requisitos que descreve este problema. */
+	declaredLimit?: string;
 	/** A sessão não respondeu este item. */
 	unanswered?: boolean;
 };
@@ -119,6 +122,8 @@ export type RawVerdict = {
 	trigger?: VerificationTrigger;
 	/** Leitura ou gravação feita sem trava (achado de concorrência). */
 	unlocked?: VerificationProof;
+	/** Id do limite declarado que descreve o problema (`r7`). */
+	limit?: string;
 	duplicateOf?: string;
 };
 
@@ -163,6 +168,7 @@ export function parseVerdicts(raw: unknown): RawVerdict[] | null {
 		const duplicateOf = textOf(record.duplicateOf);
 		const trigger = triggerOf(record.trigger);
 		const unlocked = proofOf(record.unlocked);
+		const limit = textOf(record.limit);
 		return [
 			{
 				id,
@@ -171,6 +177,7 @@ export function parseVerdicts(raw: unknown): RawVerdict[] | null {
 				proof,
 				...(trigger ? { trigger } : {}),
 				...(unlocked ? { unlocked } : {}),
+				...(limit ? { limit } : {}),
 				...(duplicateOf ? { duplicateOf } : {}),
 			},
 		];
@@ -189,6 +196,8 @@ export type ProofSources = {
 	readFile: (file: string) => string | null;
 	/** Título e descrição da PR, quando houver. */
 	authorText?: string;
+	/** Itens do documento de requisitos. */
+	requirements?: readonly RequirementItem[];
 };
 
 /**
@@ -308,12 +317,43 @@ function missingForConfirmation(
 		: null;
 }
 
+/** `true` quando a prova pode sustentar o veredito. */
+function supports(
+	proof: VerificationProof,
+	verdict: Verdict,
+	finding: Finding,
+	items: readonly RequirementItem[],
+): boolean {
+	const isPr = /^pr$/i.test(proof.at);
+	if (CODE_PROOF.has(verdict) && isPr) return false;
+	// Conhecer o defeito não o corrige: o limite declarado não retira o achado.
+	if (REMOVAL_VERDICTS.has(verdict) && quotesLimit(proof, items)) return false;
+	// O documento diz o que deveria acontecer; o que acontece está no código.
+	const isDocument = items.some(
+		(item) =>
+			isAt(proof.at, item.file) && normalizeFindingPath(finding.file) !== item.file,
+	);
+	return !isDocument || (!CODE_PROOF.has(verdict) && verdict !== "confirmado");
+}
+
+/** Por que nenhuma citação sustentou o veredito. */
+function rejectedProof(
+	valid: readonly VerificationProof[],
+	items: readonly RequirementItem[],
+): string {
+	if (valid.length === 0) return "a citação não foi encontrada no código";
+	return valid.some((proof) => quotesLimit(proof, items))
+		? "um limite declarado pelo autor não derruba o achado"
+		: "citou só o que o autor escreveu, sem mostrar o código";
+}
+
 /**
  * Aceita ou rebaixa um veredito conforme a prova.
  *
  * `planejado` e `intencional` podem se apoiar no texto do autor; `refutado`,
  * `sem-impacto` e `pre-existente` são afirmações sobre o código e exigem `arquivo:linha`.
  * `confirmado` exige também o gatilho (e o acesso sem trava, em concorrência).
+ * Limite declarado no documento de requisitos nunca sustenta uma retirada.
  */
 export function settleVerdict(
 	raw: RawVerdict,
@@ -324,15 +364,14 @@ export function settleVerdict(
 	"verdict" | "reason" | "proof" | "trigger" | "downgradedFrom" | "missing"
 > {
 	const valid = raw.proof.filter((proof) => proofHolds(proof, sources));
-	const usable = CODE_PROOF.has(raw.verdict)
-		? valid.filter((proof) => !/^pr$/i.test(proof.at))
-		: valid;
+	const items = sources.requirements ?? [];
+	const usable = valid.filter((proof) => supports(proof, raw.verdict, finding, items));
 	if (raw.verdict === "incerto") {
 		return { verdict: raw.verdict, reason: raw.reason, proof: valid };
 	}
 	const missing =
 		usable.length === 0
-			? "a citação não foi encontrada no código"
+			? rejectedProof(valid, items)
 			: raw.verdict === "confirmado"
 				? missingForConfirmation(raw, finding, sources)
 				: null;
@@ -362,6 +401,9 @@ export function verificationOf(entry: VerificationEntry): FindingVerification {
 		entry.trigger
 			? `**Gatilho:** \`${entry.trigger.at}\` — ${entry.trigger.values}`
 			: "",
+		entry.declaredLimit
+			? `**Limite declarado pelo autor:** \`${entry.declaredLimit}\`.`
+			: "",
 		entry.missing ? `**Sem prova completa:** ${entry.missing}.` : "",
 	]
 		.filter(Boolean)
@@ -370,6 +412,7 @@ export function verificationOf(entry: VerificationEntry): FindingVerification {
 		verdict: entry.verdict,
 		...(reason ? { reason } : {}),
 		...(entry.disputed ? { disputed: true } : {}),
+		...(entry.declaredLimit ? { declaredLimit: entry.declaredLimit } : {}),
 		...(entry.proof.length > 0
 			? { proof: entry.proof.map((proof) => proof.at) }
 			: {}),

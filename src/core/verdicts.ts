@@ -60,6 +60,8 @@ export type FindingVerification = {
 	proof?: string[];
 	/** Uma sessão manteve e a outra retirou: fica fora da triagem principal. */
 	disputed?: boolean;
+	/** O autor já declara este problema como limite (`arquivo:linha` do documento). */
+	declaredLimit?: string;
 };
 
 /** `true` quando o achado espera na lista "Sem acordo" (ninguém decidiu ainda). */

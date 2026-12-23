@@ -2,7 +2,8 @@
  * Prompt do modelo de intenção (`AiBusinessSummarizer`) e das hipóteses
  * (`AiBusinessAnalyzer`).
  *
- * Os dois derivam **do diff**, nunca da prosa da PR. O primeiro descreve o
+ * Os dois derivam **do diff**, nunca da prosa da PR; a exceção são os itens já
+ * conferidos do documento de requisitos. O primeiro descreve o
  * contrato esperado; o segundo aponta suspeitas para o revisor `general`
  * confirmar ou refutar (nunca viram achado sozinhas).
  */
@@ -19,6 +20,8 @@ export function businessInstructions(): string {
 			"Derive do diff fornecido: fluxos, invariantes, contratos e estados.",
 			"Paridade de capacidade é prioridade: se um lado declara feature/método/evento, verifique se o outro lado o honra.",
 			"Fluxos de ciclo de vida contam: criação, renovação, cancelamento, retry, webhook e erro.",
+			"`requirements` no payload vem do documento de requisitos. Cada `rule` ligada aos arquivos alterados vira um item de `invariants`, antes dos demais, com a condição exata e o `at` entre parênteses no fim. Não a enfraqueça para combinar com o código: se o diff parecer divergir, mantenha a regra e registre a divergência em `openQuestions`.",
+			"`out-of-scope` vai para `nonGoals`. `limit` é defeito conhecido, não escolha: nunca o transforme em `decisions` nem em `nonGoals`.",
 			"Registre o que não estiver claro em `openQuestions`; não invente.",
 			"Em `decisions`, liste trade-offs deliberados (ex.: fire-and-forget proposital, migration gerada pelo CI, retry ausente por decisão). Cada item declara `provenance`: `declared` (autor/descrição diz), `verified` (artefato do diff comprova — com `evidence`) ou `inferred` (deduzido do código, não suprime achado).",
 			"`facts` no payload são fatos verificados do projeto: não proponha fluxo, invariante, contrato ou decisão que os contrarie.",

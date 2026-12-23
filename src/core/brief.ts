@@ -14,6 +14,7 @@ import {
 } from "./business-summary";
 import { formatRanges, formatSymbols } from "./changed-scope";
 import type { FlowContext } from "./flow-context";
+import { type RequirementItem, renderRequirementsSection } from "./requirements";
 import {
 	type Rule,
 	SEVERITY_EMOJI,
@@ -744,6 +745,7 @@ export function defaultRenderBrief(
 	if (args.context) lines.push(...renderBriefContext(args.context));
 
 	lines.push(...businessSection(args));
+	lines.push(...renderRequirementsSection(args.requirements));
 	lines.push(...snippetsSection(args));
 	lines.push(...flowSection(args.flow));
 	lines.push(...propagationSection(args));
@@ -818,6 +820,8 @@ export type ReconcileBriefArgs = {
 	worktree?: string;
 	chunks: readonly ReconcileChunk[];
 	business?: BusinessSummary | null;
+	/** Itens do documento de requisitos. */
+	requirements?: readonly RequirementItem[];
 	/** Arquivos deletados: breaking change é cross-grupo por definição. */
 	deleted?: readonly string[];
 	/** O que o autor declarou sobre a PR. */
@@ -907,6 +911,7 @@ export function renderReconcileBrief(args: ReconcileBriefArgs): string[] {
 	if (business.length > 0) {
 		lines.push("## Modelo de intenção (negócio)", "", ...business, "");
 	}
+	lines.push(...renderRequirementsSection(args.requirements));
 	const deleted = args.deleted ?? [];
 	if (deleted.length > 0) {
 		lines.push(

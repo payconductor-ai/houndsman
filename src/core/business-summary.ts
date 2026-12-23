@@ -15,6 +15,12 @@ import type { AstAnalysis, AstImpact, AstSymbolKind } from "./ast/types";
 import { GENERAL_WATCHDOG_ID } from "./builtins";
 import type { ChangedScope } from "./changed-scope";
 import type { ClassificationResult } from "./file-classifier";
+import {
+	type RequirementCandidate,
+	type RequirementItem,
+	renderRequirementsSection,
+	requirementPlace,
+} from "./requirements";
 
 /** Fluxo de negócio tocado pela mudança. */
 export type BusinessFlow = {
@@ -98,6 +104,8 @@ export type BusinessInput = {
 	headSha?: string;
 	/** Fatos verificados do projeto — o modelo não pode contradizê-los. */
 	facts?: readonly string[];
+	/** Itens do documento de requisitos: as regras viram invariantes. */
+	requirements?: readonly RequirementItem[];
 	context?: {
 		objective?: string;
 		motivation?: string;
@@ -326,6 +334,14 @@ export function buildBusinessPromptPayload(
 		facts:
 			input.facts && input.facts.length > 0
 				? input.facts.map((fact) => fact.trim()).filter((fact) => fact.length > 0)
+				: undefined,
+		requirements:
+			input.requirements && input.requirements.length > 0
+				? input.requirements.map((item) => ({
+						kind: item.kind,
+						text: item.text,
+						at: requirementPlace(item),
+					}))
 				: undefined,
 		domains: (input.domains ?? []).map((domain) => domain.name),
 		files,
@@ -679,12 +695,44 @@ export type BusinessBriefInput = {
 	docs?: readonly string[];
 	/** Fatos verificados do projeto — o modelo de intenção precisa respeitá-los. */
 	facts?: readonly string[];
+	/** Itens já extraídos do documento de requisitos. */
+	requirements?: readonly RequirementItem[];
+	/** Sem IA no prepare: candidatos que o próprio passo precisa avaliar. */
+	requirementCandidates?: readonly RequirementCandidate[];
 	context?: {
 		objective?: string;
 		motivation?: string;
 		changeSummary?: string[];
 	} | null;
 };
+
+const ORIGIN_LABEL: Record<RequirementCandidate["origin"], string> = {
+	changed: "alterado na PR",
+	description: "citado na descrição",
+	context: "nome parecido com o assunto da PR",
+};
+
+/** Instruções para achar e usar o documento quando ninguém o leu ainda. */
+function requirementCandidatesSection(
+	candidates: readonly RequirementCandidate[] | undefined,
+): string[] {
+	if (!candidates || candidates.length === 0) return [];
+	return [
+		"## Possíveis documentos de requisitos",
+		"",
+		"> Abra os candidatos nesta ordem e use só o que disser o que o sistema **deve fazer**",
+		"> depois desta mudança. Nome parecido não basta; se nenhum servir, siga sem documento.",
+		"",
+		...candidates.map((item) => `- \`${item.file}\` (${ORIGIN_LABEL[item.origin]})`),
+		"",
+		"- Cada regra conferível no código vira um item de `invariants`, com a condição exata e a",
+		"  origem no fim: `(docs/spec.md:12)`.",
+		"- O que o documento deixa fora da entrega vai para `nonGoals`.",
+		"- Limitação conhecida ou risco aceito vai para `openQuestions`, **nunca** para `decisions`:",
+		"  o limite declarado não pode esconder um defeito.",
+		"",
+	];
+}
 
 /**
  * Brief do passo de intenção. Executado por subagente (skill) ou por pré-passe
@@ -728,12 +776,14 @@ export function buildBusinessBrief(input: BusinessBriefInput): string {
 		"   confirmar. Sem prova, use `openQuestions`.",
 		"6. **STATES** — estados e transições afetados.",
 		"",
-		"Use apenas o que estiver no diff/arquivos do escopo. Se algo não estiver claro,",
+		"Use apenas o que estiver no diff, nos arquivos do escopo e no documento de requisitos. Se algo não estiver claro,",
 		"registre em `openQuestions` em vez de inventar.",
 		"",
 	];
 
 	lines.push(...renderFactsSection(input.facts));
+	lines.push(...renderRequirementsSection(input.requirements));
+	lines.push(...requirementCandidatesSection(input.requirementCandidates));
 
 	if (input.context) {
 		lines.push("## Contexto da PR", "");

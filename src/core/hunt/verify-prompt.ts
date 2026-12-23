@@ -4,6 +4,11 @@
 
 import type { Dismissal } from "../dismissal-memory";
 import type { Finding } from "../report-builder";
+import {
+	type RequirementItem,
+	type RequirementKind,
+	requirementPlace,
+} from "../requirements";
 
 /** Achado numerado para o prompt (`v1`, `v2`…). */
 export type VerifyItem = {
@@ -14,6 +19,8 @@ export type VerifyItem = {
 	flags?: readonly string[];
 	/** Descartes anteriores parecidos. */
 	dismissals?: readonly Dismissal[];
+	/** Itens do documento de requisitos sobre o mesmo assunto. */
+	requirements?: readonly RequirementItem[];
 	/** Conclusão da primeira sessão (ao contestar). */
 	previous?: string;
 };
@@ -60,6 +67,32 @@ export function renderGroupingPrompt(items: readonly VerifyItem[]): string {
 	].join("\n");
 }
 
+const REQUIREMENT_LABEL: Record<RequirementKind, string> = {
+	rule: "Regra do documento",
+	limit: "Limite declarado",
+	"out-of-scope": "Fora do escopo",
+};
+
+/** Como usar o documento de requisitos (só quando algum achado tem itens). */
+const REQUIREMENT_LINES: readonly string[] = [
+	"## Documento de requisitos",
+	"",
+	"Alguns achados trazem itens do documento de produto desta mudança. Eles dizem o que o",
+	"código **deveria** fazer; o que ele faz, só o código mostra.",
+	"",
+	"- **Regra do documento:** se o código a descumpre no caso descrito, o achado é `confirmado`.",
+	"  Se o achado reclama justamente do comportamento que a regra manda ter, é `intencional`:",
+	"  cite a regra e o código que a cumpre.",
+	"- **Limite declarado:** o autor sabe do problema, e isso não o corrige. Decida como se o",
+	"  limite não existisse; citá-lo não retira o achado. Se ele descreve o mesmo problema,",
+	'  preencha `limit` com o id (`"limit": "r7"`).',
+	"- **Fora do escopo:** serve para `intencional` só quando o achado pede exatamente o que ficou",
+	"  de fora. Não vale para erro no que foi entregue.",
+	"- O item pode não ter relação com o achado, e o documento pode estar desatualizado. Se ele",
+	"  e o código divergirem, diga isso em `reason`.",
+	"",
+];
+
 /** Bloco de um achado no prompt de refutação. */
 function itemLines(item: VerifyItem): string[] {
 	const { finding } = item;
@@ -76,6 +109,12 @@ function itemLines(item: VerifyItem): string[] {
 	if (finding.evidence) lines.push(`- **Evidência citada:** ${finding.evidence}`);
 	lines.push(`- **Correção proposta:** ${finding.action}`);
 	if (item.previous) lines.push(`- **Primeiro verificador:** ${item.previous}`);
+	for (const entry of item.requirements ?? []) {
+		lines.push(
+			`- **${REQUIREMENT_LABEL[entry.kind]}** (${entry.id}, \`${requirementPlace(entry)}\`): ` +
+				`${entry.text} Trecho: "${entry.quote.replace(/\s+/g, " ")}"`,
+		);
+	}
 	for (const flag of item.flags ?? []) lines.push(`- **Sinal automático:** ${flag}`);
 	for (const dismissal of item.dismissals ?? []) {
 		lines.push(
@@ -207,6 +246,9 @@ export function renderVerifyPrompt(input: {
 		"`duplicateOf`: preencha com o id de outro achado **desta lista** somente se a mesma correção,",
 		"no mesmo ponto, resolver os dois.",
 		"",
+		...(items.some((item) => (item.requirements?.length ?? 0) > 0)
+			? REQUIREMENT_LINES
+			: []),
 		"Descartes anteriores são pistas de outra revisão: confira se o motivo ainda vale aqui.",
 		"",
 		"Responda **somente** com JSON, um item por achado:",
