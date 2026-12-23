@@ -187,3 +187,14 @@ export const MessageSquare = (p: IconProps) => (
 		<path d="M21 15a3 3 0 0 1-3 3H8l-5 3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3z" />
 	</Svg>
 );
+
+export function BarChart(props: IconProps) {
+	return (
+		<Svg {...props}>
+			<path d="M4 20h16" />
+			<path d="M7 16v-5" />
+			<path d="M12 16V5" />
+			<path d="M17 16v-8" />
+		</Svg>
+	);
+}

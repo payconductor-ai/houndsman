@@ -16,6 +16,7 @@ Comandos:
   context             Coleta o contexto da PR via gh (Passo 0)
   compare [a] [b]     Compara duas runs da branch (A/B)
   golden <arquivo>    Avalia as runs contra um golden set (recall/precisão)
+  stats               Métricas de todas as revisões (cada PR conta uma vez)
   findings <sub>      Triagem, correção e verify dos findings (list · set · batch…)
   hunt [flags]        Harness local (maki): prepare → watchdogs via maki → finalize
                       (a skill /houndsman hunt continua existindo p/ agentes externos)
@@ -135,6 +136,9 @@ Flags:
   --decision <d>      pending | execute | ignore
   --exec <e>          pending | in_progress | done | stale
   --comment <text>    Comentário/instrução adicional
+  --reason <motivo>   Motivo do descarte (com --decision ignore): refutado |
+                      sem-impacto | planejado | pre-existente | intencional | duplicado | outro
+  --by <quem>         Quem decidiu (default: agente ou cli)
   --watchdog <id>     Filtra por watchdog (list)
   --severity <s>      Filtra por severidade (list, batch)
   --file <text>       Filtra por trecho do caminho (list)
@@ -252,6 +256,7 @@ Exemplos:
 
 /** Ajuda do `golden`. */
 export const GOLDEN_HELP = `Uso: houndsman golden <arquivo.json> [flags]
+     houndsman golden export [--out <arquivo.json>] [--branch|--variant|--slug]
 
 Avalia uma run (ou todas as variantes da branch) contra um golden set —
 defeitos já confirmados no código — e reporta recall/precisão.
@@ -268,11 +273,34 @@ Formato do arquivo:
   { "version": 1, "title": "...", "commit": "abc1234",
     "expected": [{ "id": "seller-api-key", "file": "src/a.ts",
                    "line": 116, "tolerance": 30, "match": "sellerApiKey",
-                   "severity": "blocking", "note": "..." }] }
+                   "severity": "blocking", "note": "...",
+                   "cause": "chave-do-seller" }],
+    "noise": [{ "id": "falso-lock", "file": "src/b.ts", "line": 40 }] }
+
+\`cause\` junta expectativas da mesma causa raiz; \`noise\` lista falsos positivos
+conhecidos. \`golden export\` gera o arquivo a partir da triagem (aceitos viram
+\`expected\`; ignorados, \`noise\`).
 
 Exemplos:
-  houndsman golden .houndsman/golden/asaas-split.json
-  houndsman golden .houndsman/golden/asaas-split.json --variant otimizado-5`;
+  houndsman golden .houndsman/golden/checkout.json
+  houndsman golden .houndsman/golden/checkout.json --variant otimizado-5`;
+
+/** Ajuda do `stats`. */
+export const STATS_HELP = `Uso: houndsman stats [flags]
+
+Métricas de todas as revisões. Cada PR conta uma vez, pela última execução
+finalizada da variante principal; variantes não são somadas.
+
+Flags:
+  --repo <chave>     Só um repositório
+  --from <data>      A partir de (AAAA-MM-DD)
+  --to <data>        Até (AAAA-MM-DD, inclusive)
+  --version-of <v>   Só execuções de uma versão do houndsman
+  --model <m>        Só execuções de um modelo
+  --link-prs         Consulta o GitHub (gh) para achar o número das PRs sem número
+  --json             Saída JSON
+
+O dashboard com gráficos e cruzamentos fica em \`houndsman server\`.`;
 
 /** Ajuda do `hunt` (harness local). */
 export const HUNT_HELP = `Uso: houndsman hunt [--pr <n> | --branch <b> | --worktree <path>] [flags]
@@ -283,6 +311,8 @@ existindo: use-a quando a revisão for orquestrada por um agente externo
 
 Subcomandos:
   install             Baixa o maki fixado para <HOUNDSMAN_HOME>/tools/maki
+  verify              Só a verificação dos achados já gravados no staging (use antes
+                      do --finalize quando a skill orquestrou os watchdogs)
   doctor              Diagnóstico do harness (binário, modelo, credencial)
   uninstall           Remove o binário gerenciado
 
@@ -297,8 +327,14 @@ Flags:
   --hunt-concurrency  Processos maki simultâneos
   --hunt-timeout      Timeout por watchdog (ms)
   --no-retry          Não repete saída inválida
-  --no-checklist      Sem a passada extra de fluxos/invariantes não verificados
+  --no-verify         Não verifica os achados antes da triagem
+  --no-memory         Verifica sem consultar os descartes anteriores do repositório
+  --checklist         Exige também um veredito por fluxo, invariante e regra
+  --no-checklist      Sem a passada extra (nem a de arquivos não declarados)
+  --second-opinion    Passada adversarial também em PR pequena (padrão: só na grande)
   --no-second-opinion Sem a passada adversarial do revisor de fluxo
+  --max-cost <usd>    Teto de custo da revisão, com a preparação (padrão: proporcional às
+                      linhas alteradas, até 0.60; 0 desliga)
   --refresh-intent    Reconstrói o modelo de intenção (ignora o cache do commit)
   --refresh-ai-plans  Regenera os planos de brief via IA (ignora o cache)
   --full              Força review completo (ignora o modo incremental)
@@ -390,6 +426,7 @@ export const COMMAND_HELP: Record<string, string> = {
 	context: CONTEXT_HELP,
 	compare: COMPARE_HELP,
 	golden: GOLDEN_HELP,
+	stats: STATS_HELP,
 	hunt: HUNT_HELP,
 	watchdog: WATCHDOG_HELP,
 	worktree: WORKTREE_HELP,

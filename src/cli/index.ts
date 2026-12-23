@@ -19,6 +19,7 @@
  *   findings <sub>       Triagem/correção dos findings (list/set/done/sync/batch/verify/submit/...)
  *   hunt [flags]         Harness local (maki): prepare → watchdogs via maki → finalize
  *   status [ping]        Status da run (`--json`); `ping` renova o heartbeat
+ *   stats                Métricas de todas as revisões (texto ou `--json`)
  *   server               Sobe a UI local de triagem (Bun.serve)
  *   setup                Cria a configuração inicial do projeto (config + skills)
  *   update               Sincroniza os arquivos auto-gerados (.houndsman/core)
@@ -51,6 +52,7 @@ import { CommandRegistry } from "./commands/registry";
 import { ReviewCommand, unknownReviewFlag } from "./commands/review-command";
 import { ServerCommand } from "./commands/server-command";
 import { SetupCommand, TestCommand, UpdateCommand } from "./commands/setup-command";
+import { StatsCommand } from "./commands/stats-command";
 import { StatusCommand } from "./commands/status-command";
 import { WatchdogCommand } from "./commands/watchdog-command";
 import { WorktreeCommand } from "./commands/worktree-command";
@@ -77,6 +79,7 @@ function buildRegistry(): CommandRegistry {
 		.register(new ArtifactsCommand())
 		.register(new ResumeCommand())
 		.register(new StatusCommand())
+		.register(new StatsCommand())
 		.register(new WatchdogCommand())
 		.register(new WorktreeCommand())
 		.register(new ServerCommand())

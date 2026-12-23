@@ -20,7 +20,12 @@ import {
 import { MarkdownText } from "./MarkdownText";
 import { api } from "./utils/api";
 import { highlightCode, languageFromFile } from "./utils/code-highlight";
-import { DECISION_LABELS, DECISIONS, SEVERITY_LABELS } from "./utils/constants";
+import {
+	DECISION_LABELS,
+	DECISIONS,
+	DISCARD_REASON_LABELS,
+	SEVERITY_LABELS,
+} from "./utils/constants";
 import { editorFileLink, editorLabel } from "./utils/format";
 import type { EditorContext, Finding } from "./utils/types";
 
@@ -226,6 +231,22 @@ export function FindingCard({
 						</div>
 					)}
 
+					{finding.verification?.reason && (
+						<details class="verifier">
+							<summary title="Mostrar ou ocultar a análise do verificador">
+								<ChevronRight size={16} class="verifier-chev" />
+								Verificador (
+								{finding.verification.disputed
+									? "sem acordo"
+									: finding.verification.verdict}
+								)
+							</summary>
+							<div class="action-text">
+								<MarkdownText text={finding.verification.reason} />
+							</div>
+						</details>
+					)}
+
 					<div class="action-block">
 						<Sparkles size={16} class="action-icon" />
 						<div class="action-text">
@@ -274,6 +295,32 @@ export function FindingCard({
 								</button>
 							))}
 						</div>
+
+						{finding.decision === "ignore" && (
+							<label class="reason-field">
+								Motivo
+								<select
+									value={finding.reason ?? ""}
+									disabled={busy}
+									onChange={(event) => {
+										const reason = (event.target as HTMLSelectElement)
+											.value;
+										if (reason) void patch({ reason });
+									}}
+								>
+									<option value="" disabled>
+										Escolha
+									</option>
+									{Object.entries(DISCARD_REASON_LABELS).map(
+										([value, label]) => (
+											<option key={value} value={value}>
+												{label}
+											</option>
+										),
+									)}
+								</select>
+							</label>
+						)}
 
 						<span class="meta">
 							<span class="meta-k">exec</span>

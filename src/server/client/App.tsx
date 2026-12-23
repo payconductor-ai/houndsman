@@ -14,6 +14,7 @@ import { FindingsList } from "./FindingsList";
 import { FileText, Layers, ListIcon, MessageSquare, Refresh, Send } from "./icons";
 import { ResumePanel } from "./ResumePanel";
 import { Sidebar } from "./Sidebar";
+import { StatsPanel } from "./StatsPanel";
 import { SubmitModal } from "./SubmitModal";
 import { SummaryBar } from "./SummaryBar";
 import { api, computeSummary } from "./utils/api";
@@ -60,6 +61,7 @@ function TabIcon({ id }: { id: Tab }) {
 
 export function App() {
 	const [runs, setRuns] = useState<RunSummary[]>([]);
+	const [statsOpen, setStatsOpen] = useState(() => location.hash === "#metricas");
 	const [slug, setSlug] = useState<string | null>(null);
 	const [data, setData] = useState<FindingsResponse | null>(null);
 	const [tab, setTab] = useState<Tab>("resume");
@@ -85,6 +87,11 @@ export function App() {
 	useEffect(() => {
 		slugRef.current = slug;
 	}, [slug]);
+
+	// O endereço acompanha a tela: recarregar mantém o dashboard aberto.
+	useEffect(() => {
+		history.replaceState(null, "", statsOpen ? "#metricas" : location.pathname);
+	}, [statsOpen]);
 
 	const markSynced = useCallback(() => {
 		lastSyncRef.current = Date.now();
@@ -248,10 +255,16 @@ export function App() {
 			<Sidebar
 				runs={runs}
 				slug={slug}
-				onSelect={setSlug}
+				onSelect={(next) => {
+					setSlug(next);
+					setStatsOpen(false);
+				}}
 				onRefreshRuns={() => void reloadRuns()}
+				statsOpen={statsOpen}
+				onToggleStats={() => setStatsOpen((open) => !open)}
 			/>
-			<main class="main">
+			{statsOpen && <StatsPanel />}
+			<main class="main" hidden={statsOpen}>
 				<header class="topbar">
 					<div class="segmented">
 						{TABS.map((item) => (

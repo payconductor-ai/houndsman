@@ -350,7 +350,7 @@ export class RunRepository {
 		const resolution = resolveFindingId(state, id);
 		if (resolution.status !== "found") return null;
 		const finding = state.findings[resolution.id];
-		applyFindingUpdate(finding, body);
+		applyFindingUpdate(finding, { ...body, by: body.by ?? "ui" });
 		// "Done" na UI é resolução local: resolve a conversa no PR (fail-open).
 		if (body.execState === "done") {
 			syncResolvedThreads({ state, ids: [finding.id] });

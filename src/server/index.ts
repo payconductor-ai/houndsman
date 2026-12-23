@@ -8,6 +8,12 @@
 
 import { join } from "node:path";
 import { mediaPath } from "../core/assets";
+import {
+	backfillRuns,
+	readCrossTab,
+	readFindingsBehind,
+	readStats,
+} from "../core/commands/stats";
 import type { HoundsmanConfig } from "../core/config";
 import type { FindingUpdate } from "../core/findings-state";
 import { createGitRunner, type GitRunner } from "../core/git-runner";
@@ -20,6 +26,7 @@ import { logger } from "../core/logging";
 import { GitRepository } from "../core/services/git-repository";
 import { PrResolver } from "../core/services/pr-resolver";
 import { WorktreeManager } from "../core/services/worktree-manager";
+import { type Dimension, isDimension, type StatsFilter } from "../core/stats";
 import { createStorage } from "../core/storage/factory";
 import { resolveWorktreesRoot } from "../core/storage/paths";
 import { resolveRepoIdentity } from "../core/storage/repo-identity";
@@ -110,6 +117,46 @@ async function serveStyles(): Promise<Response> {
 	});
 }
 
+/** Filtros do dashboard na query string. */
+function statsFilter(params: URLSearchParams): StatsFilter {
+	const value = (name: string): string | undefined => params.get(name) || undefined;
+	return {
+		repo: value("repo"),
+		from: value("from"),
+		to: value("to"),
+		version: value("version"),
+		model: value("model"),
+		pr: value("pr"),
+	};
+}
+
+/** Rotas de métricas (todos os repositórios do storage). */
+function statsRoute(url: URL, storage: StorageProvider): Response {
+	const filter = statsFilter(url.searchParams);
+	if (url.pathname === "/api/stats") return json(readStats(storage, filter));
+	if (url.pathname === "/api/stats/cross") {
+		const row = url.searchParams.get("row");
+		const column = url.searchParams.get("column");
+		if (!isDimension(row) || !isDimension(column)) {
+			return json({ error: "Dimensão inválida." }, 400);
+		}
+		return json(readCrossTab(storage, { row, column }, filter));
+	}
+	if (url.pathname === "/api/stats/findings") {
+		const where: Partial<Record<Dimension, string>> = {};
+		for (const [name, value] of url.searchParams) {
+			if (!name.startsWith("in.")) continue;
+			const dimension = name.slice(3);
+			if (!isDimension(dimension)) {
+				return json({ error: "Dimensão inválida." }, 400);
+			}
+			where[dimension] = value;
+		}
+		return json({ findings: readFindingsBehind(storage, where, filter) });
+	}
+	return notFound();
+}
+
 async function route(
 	request: Request,
 	runs: RunRepository,
@@ -118,6 +165,7 @@ async function route(
 	editor: EditorContext,
 	worktrees: WorktreeManager,
 	git: GitRepository,
+	storage: StorageProvider,
 ): Promise<Response> {
 	const url = new URL(request.url);
 	const path = url.pathname;
@@ -131,6 +179,9 @@ async function route(
 	if (path === `/assets/${STYLES_FILE}`) return serveStyles();
 	if (path === `/assets/${LOGO_FILE}`) return serveLogo();
 	if (path === "/api/health") return json({ ok: true });
+	if (path.startsWith("/api/stats") && request.method === "GET") {
+		return statsRoute(url, storage);
+	}
 	if (path === "/api/editor" && request.method === "GET") return json(editor);
 	if (path === "/api/prs" && request.method === "GET") {
 		return json(prs.list(runs.workspaceIndex()));
@@ -284,6 +335,7 @@ export class HoundsmanServer {
 	private readonly editor: EditorContext;
 	private readonly worktrees: WorktreeManager;
 	private readonly git: GitRepository;
+	private readonly storage: StorageProvider;
 
 	constructor(config: HoundsmanConfig, deps: ServerDeps = {}) {
 		const repo = deps.repo ?? resolveRepoIdentity();
@@ -298,12 +350,8 @@ export class HoundsmanServer {
 				baseDir: resolveWorktreesRoot(config.worktrees?.location, repo.root),
 			},
 		);
-		this.runs = new RunRepository(
-			deps.storage ?? createStorage(config),
-			repo,
-			this.ghRunner,
-			this.worktrees,
-		);
+		this.storage = deps.storage ?? createStorage(config);
+		this.runs = new RunRepository(this.storage, repo, this.ghRunner, this.worktrees);
 		this.editor =
 			deps.editor ?? resolveEditor(deps.editorPreference, process.env, repo.root);
 	}
@@ -319,6 +367,7 @@ export class HoundsmanServer {
 				this.editor,
 				this.worktrees,
 				this.git,
+				this.storage,
 			);
 		} catch (error) {
 			return json(
@@ -333,6 +382,16 @@ export class HoundsmanServer {
 		server: BunServer;
 		url: string;
 	} {
+		// Revisões anteriores ao registro entram no dashboard (só acrescenta).
+		try {
+			backfillRuns(this.storage);
+		} catch (error) {
+			logger.warn(
+				`Carga inicial das métricas falhou: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			);
+		}
 		// Manutenção do banco no start: compacta o que sobrou de runs antigas.
 		try {
 			this.runs.maintain();

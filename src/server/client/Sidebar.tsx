@@ -7,7 +7,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { ChevronRight } from "./icons";
+import { BarChart, ChevronRight } from "./icons";
 import {
 	getSidebarSection,
 	resolveSidebarSectionId,
@@ -31,11 +31,16 @@ export function Sidebar({
 	slug,
 	onSelect,
 	onRefreshRuns,
+	statsOpen,
+	onToggleStats,
 }: {
 	runs: RunSummary[];
 	slug: string | null;
 	onSelect: (slug: string) => void;
 	onRefreshRuns: () => void;
+	/** O dashboard ocupa a área principal. */
+	statsOpen: boolean;
+	onToggleStats: () => void;
 }) {
 	const [width, setWidth] = useState(() => clampSidebarWidth(readSidebarPrefs().width));
 	const [collapsed, setCollapsed] = useState(() => readSidebarPrefs().collapsed);
@@ -124,7 +129,7 @@ export function Sidebar({
 				{SIDEBAR_SECTIONS.map((item) => {
 					const SectionIcon = item.icon;
 					const count = item.badge?.(context);
-					const isActive = item.id === active;
+					const isActive = item.id === active && !statsOpen;
 					return (
 						<button
 							key={item.id}
@@ -134,7 +139,10 @@ export function Sidebar({
 							aria-label={item.label}
 							aria-current={isActive ? "page" : undefined}
 							aria-controls={`side-section-${item.id}`}
-							onClick={() => selectSection(item.id)}
+							onClick={() => {
+								if (statsOpen) onToggleStats();
+								selectSection(item.id);
+							}}
 						>
 							<SectionIcon size={20} />
 							{typeof count === "number" && count > 0 && (
@@ -145,6 +153,16 @@ export function Sidebar({
 						</button>
 					);
 				})}
+				<button
+					type="button"
+					class={`rail-btn${statsOpen ? " active" : ""}`}
+					title="Métricas"
+					aria-label="Métricas"
+					aria-pressed={statsOpen}
+					onClick={onToggleStats}
+				>
+					<BarChart size={20} />
+				</button>
 				<span class="rail-spacer" />
 				<button
 					type="button"

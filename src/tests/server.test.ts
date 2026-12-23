@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { backfillRuns } from "../core/commands/stats";
 import type { HoundsmanConfig } from "../core/config";
 import { buildStateFromFindings, fileReader } from "../core/findings-state";
 import { dedupeFindings, parseWatchdogReport } from "../core/report-builder";
@@ -106,6 +107,44 @@ describe("server API", () => {
 			expect(body.runs).toHaveLength(1);
 			expect(body.runs[0].slug).toBe("main");
 			expect(body.runs[0].summary.total).toBe(1);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	test("GET /api/stats: totais, cruzamento e achados saem do mesmo recorte", async () => {
+		const env = makeEnv();
+		try {
+			// A massa padrão não foi finalizada; as métricas só contam execução finalizada.
+			env.storage.updateReview(env.reviewId, {
+				status: "review_done",
+				reviewedSha: "abc",
+				reviewedAt: "2026-01-01T00:00:00.000Z",
+			});
+			expect(backfillRuns(env.storage)).toBe(1);
+			const handler = createRequestHandler(env.config, env);
+			const read = async <T>(path: string): Promise<T> => {
+				const res = await get(handler, path);
+				expect(res.status).toBe(200);
+				return (await res.json()) as T;
+			};
+			const stats = await read<{ overview: { findings: { total: number } } }>(
+				"/api/stats",
+			);
+			expect(stats.overview.findings.total).toBe(1);
+			const cross = await read<{ total: { total: number } }>(
+				"/api/stats/cross?row=rule&column=decision",
+			);
+			expect(cross.total.total).toBe(1);
+			const behind = await read<{ findings: unknown[] }>("/api/stats/findings");
+			expect(behind.findings).toHaveLength(1);
+			const empty = await read<{ overview: { prs: number } }>(
+				"/api/stats?to=2000-01-01",
+			);
+			expect(empty.overview.prs).toBe(0);
+			expect(
+				(await get(handler, "/api/stats/cross?row=nada&column=decision")).status,
+			).toBe(400);
 		} finally {
 			env.cleanup();
 		}

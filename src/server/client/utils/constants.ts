@@ -6,6 +6,7 @@ import type {
 	ArtifactKind,
 	ArtifactMeta,
 	Decision,
+	DiscardReason,
 	ExecState,
 	RunStatus,
 	RunSummary,
@@ -21,6 +22,17 @@ export const SEVERITY_LABELS: Record<Severity, string> = {
 };
 
 export const SEVERITY_ORDER: Severity[] = ["blocking", "attention", "suggestion", "nit"];
+
+/** Motivos do descarte, na ordem do seletor. */
+export const DISCARD_REASON_LABELS: Record<DiscardReason, string> = {
+	refutado: "Premissa falsa",
+	"sem-impacto": "Sem impacto prático",
+	planejado: "Etapa futura",
+	"pre-existente": "Já existia",
+	intencional: "Decisão intencional",
+	duplicado: "Duplicado",
+	outro: "Outro",
+};
 
 export const DECISIONS: Decision[] = ["pending", "execute", "ignore"];
 

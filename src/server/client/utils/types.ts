@@ -44,11 +44,30 @@ export type Finding = {
 	present: boolean;
 	decision: Decision;
 	comment?: string;
+	/** Motivo estruturado do descarte. */
+	reason?: DiscardReason;
+	/** Veredito do verificador independente. */
+	verification?: {
+		verdict: string;
+		reason?: string;
+		proof?: string[];
+		/** As duas sessões discordaram: fica na lista "Sem acordo". */
+		disputed?: boolean;
+	};
 	execState: ExecState;
 	watchdogIds: string[];
 	/** Comentário remoto no GitHub, quando já enviado. */
 	github?: GitHubLink;
 };
+
+export type DiscardReason =
+	| "refutado"
+	| "sem-impacto"
+	| "planejado"
+	| "pre-existente"
+	| "intencional"
+	| "duplicado"
+	| "outro";
 
 export type Summary = {
 	total: number;
