@@ -255,3 +255,32 @@ describe("golden — relatório", () => {
 		expect(markdown).toContain("revalide o golden");
 	});
 });
+
+describe("golden — ruído conhecido e causa raiz", () => {
+	test("conta o falso positivo que voltou e junta expectativas da mesma causa", () => {
+		const parsed = parseGoldenSet({
+			expected: [
+				{ id: "a", file: "src/a.ts", line: 10, cause: "x" },
+				{ id: "b", file: "src/a.ts", line: 90, cause: "x" },
+			],
+			noise: [{ id: "n", file: "src/n.ts", line: 5 }],
+		});
+		if (!parsed.set) throw new Error("set");
+		const score = scoreGolden(parsed.set, [
+			finding({ file: "src/a.ts", line: 10 }),
+			finding({ file: "src/n.ts", line: 6 }),
+			finding({ file: "src/z.ts", line: 6 }),
+		]);
+		expect(score.causes).toEqual({ total: 1, found: 1 });
+		expect(score.knownNoise.map((item) => item.expectation.id)).toEqual(["n"]);
+		expect(score.unexpected).toHaveLength(2);
+	});
+
+	test("PR sem defeito é um golden válido", () => {
+		const parsed = parseGoldenSet({
+			expected: [],
+			noise: [{ id: "n", file: "a.ts" }],
+		});
+		expect(parsed.set?.expected).toEqual([]);
+	});
+});

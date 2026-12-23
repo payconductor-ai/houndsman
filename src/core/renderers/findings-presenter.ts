@@ -14,6 +14,7 @@ import {
 	type FindingsSummary,
 } from "../findings-state";
 import { SEVERITY_EMOJI, SEVERITY_ORDER, type Severity } from "../types";
+import { isDisputed } from "../verdicts";
 
 /** Renderiza findings em markdown compacto (uso no agente). */
 export class FindingsPresenter {
@@ -36,7 +37,18 @@ export class FindingsPresenter {
 	list(state: FindingsStateFile, findings: FindingState[]): string {
 		if (findings.length === 0) return "Nenhum finding para o filtro informado.";
 		const lines = [`# Findings — ${state.branch} (${findings.length})`, ""];
-		for (const finding of findings) lines.push(...this.line(finding));
+		const disputed = findings.filter(isDisputed);
+		for (const finding of findings) {
+			if (!isDisputed(finding)) lines.push(...this.line(finding));
+		}
+		if (disputed.length > 0) {
+			lines.push(
+				"",
+				`## Sem acordo entre as sessões do verificador (${disputed.length})`,
+				"",
+				...disputed.flatMap((finding) => this.line(finding)),
+			);
+		}
 		return lines.join("\n");
 	}
 

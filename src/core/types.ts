@@ -10,6 +10,7 @@ import type { BriefPlan } from "./ai/schemas";
 import type { AstFileBrief } from "./ast/types";
 import type { BusinessSummary } from "./business-summary";
 import type { ChangedScope } from "./changed-scope";
+import type { FlowContext } from "./flow-context";
 import type { JevRuleSpec } from "./jev/jev-types";
 
 /** Severidade de um achado. `blocking` bloqueia o merge. */
@@ -105,6 +106,12 @@ export type WatchdogRenderContext = {
 	objective?: string;
 	motivation?: string;
 	changeSummary?: string[];
+	/** Etapas declaradas para depois (código ainda sem uso). */
+	planned?: string[];
+	/** Riscos conhecidos e aceitos pelo autor. */
+	risks?: string[];
+	/** Limites e decisões declarados. */
+	limits?: string[];
 };
 
 /** Candidato pré-analisado (Jev) exibido no brief. */
@@ -169,6 +176,8 @@ export type WatchdogRenderArgs = {
 	businessSummaryPath?: string;
 	/** Trechos alterados (`diff` por arquivo) — só para o revisor de fluxo. */
 	snippets?: readonly { file: string; snippet: string }[];
+	/** Funções alteradas inteiras e seus chamadores (só no revisor de fluxo). */
+	flow?: FlowContext;
 	/** Escopo do diff por arquivo (símbolos alterados; hunks como fallback). */
 	changedScope?: ChangedScope;
 	/** Micro-alterações iguais em muitos arquivos (propagação mecânica). */

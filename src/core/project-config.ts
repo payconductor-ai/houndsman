@@ -35,6 +35,7 @@ import {
 	DEFAULT_MAX_FILES_PER_BRIEF,
 	DEFAULT_WORKTREES_LOCATION,
 } from "./defaults";
+import { DEFAULT_MAX_COST_USD } from "./hunt/cost-cap";
 import { WatchdogRegistry } from "./watchdog-registry";
 
 /** Configuração resolvida do projeto. */
@@ -229,14 +230,33 @@ export class ProjectConfig<TId extends string = string> {
 		return value && value.length > 0 ? value : this.aiModel;
 	}
 
-	/** Passada de checklist do harness (default: ligada). */
-	get huntChecklist(): boolean {
-		return this.hunt.checklist !== false;
+	/**
+	 * Passada de checklist do harness. Default `"coverage"`: só cobra arquivo não
+	 * declarado. O veredito por regra custava de 12% a 24% da revisão e quase não
+	 * trazia achado; `hunt.checklist: true` volta a exigi-lo.
+	 */
+	get huntChecklist(): boolean | "coverage" {
+		return this.hunt.checklist ?? "coverage";
 	}
 
-	/** Passada adversarial do `general` (default: ligada). */
-	get huntSecondOpinion(): boolean {
-		return this.hunt.secondOpinion !== false;
+	/** Verificação independente dos achados (default: ligada). */
+	get huntVerify(): boolean {
+		return this.hunt.verify !== false;
+	}
+
+	/** Memória de descartes na verificação (default: ligada). */
+	get huntMemory(): boolean {
+		return this.hunt.memory !== false;
+	}
+
+	/** Passada adversarial do `general` (default: só em PR fatiada). */
+	get huntSecondOpinion(): boolean | "large" {
+		return this.hunt.secondOpinion ?? "large";
+	}
+
+	/** Teto máximo de custo por revisão, em dólares (`0` desliga). */
+	get huntMaxCostUsd(): number {
+		return this.hunt.maxCostUsd ?? DEFAULT_MAX_COST_USD;
 	}
 }
 

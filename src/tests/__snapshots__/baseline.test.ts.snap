@@ -70,9 +70,8 @@ src/alpha/**
 
 > O diff já está no brief. Limite **neste brief**: 6 leitura(s) de arquivo
 > e 6 busca(s) (grep).
-> Abra arquivo só para chamador/contexto de um símbolo citado nos trechos.
-> Se a prova não estiver no brief nem nesse orçamento, **não é achado** —
-> registre a dúvida no campo \`action\` do finding mais próximo ou descarte.
+> Use-o para seguir chamadores, chamados e proteções dos símbolos alterados.
+> Sem prova depois disso, **não é achado**: descarte a suspeita.
 
 ## Procedimento
 
@@ -663,11 +662,11 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
   },
   {
     "file": ".houndsman/core/skill/OUTPUT-FORMAT.md",
-    "sha256": "847849ab72cf6e81",
+    "sha256": "c7f99ccbac741907",
   },
   {
     "file": ".houndsman/core/skill/README.md",
-    "sha256": "2cab371626b3e1e9",
+    "sha256": "593d4ef3cc52a625",
   },
   {
     "file": ".houndsman/core/skill/SETUP.md",
@@ -675,7 +674,7 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
   },
   {
     "file": ".houndsman/core/skill/example-resume.md",
-    "sha256": "12807be6e58f1c92",
+    "sha256": "b3f79087a9fd80b6",
   },
   {
     "file": ".houndsman/core/skill/fix.md",
@@ -683,7 +682,7 @@ exports[`baseline — camada gerada setup gera os mesmos arquivos e conteúdos 3
   },
   {
     "file": ".houndsman/core/skill/hunt.md",
-    "sha256": "e325f0914b6bf849",
+    "sha256": "f92d6edf3c086028",
   },
   {
     "file": ".houndsman/core/skill/train.md",
@@ -794,7 +793,7 @@ exports[`baseline — artefatos de prepare/finalize gera classification, brief, 
   "headSha": "<sha>",
   "metadata": {
     "version": 1,
-    "coreVersion": "0.26.0",
+    "coreVersion": "0.27.0",
     "configHash": "<fingerprint>",
     "briefsHash": "<fingerprint>",
     "businessHash": "<fingerprint>",
@@ -969,9 +968,8 @@ index 0000000..f4082f0
 
 > O diff já está no brief. Limite **neste brief**: 6 leitura(s) de arquivo
 > e 6 busca(s) (grep).
-> Abra arquivo só para chamador/contexto de um símbolo citado nos trechos.
-> Se a prova não estiver no brief nem nesse orçamento, **não é achado** —
-> registre a dúvida no campo \`action\` do finding mais próximo ou descarte.
+> Use-o para seguir chamadores, chamados e proteções dos símbolos alterados.
+> Sem prova depois disso, **não é achado**: descarte a suspeita.
 
 ## Procedimento
 

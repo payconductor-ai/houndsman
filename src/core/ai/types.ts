@@ -13,6 +13,8 @@ export type AiUsage = {
 	outputTokens: number;
 	totalTokens: number;
 	calls: number;
+	/** Parte da entrada que veio do cache (já incluída em `inputTokens`). */
+	cachedInputTokens?: number;
 };
 
 /** Uso zerado (novo objeto — nunca compartilhe para mutação). */
@@ -22,7 +24,9 @@ export function emptyUsage(): AiUsage {
 
 /** Soma dois usos sem mutar os originais. */
 export function addUsage(a: AiUsage, b: AiUsage): AiUsage {
+	const cached = (a.cachedInputTokens ?? 0) + (b.cachedInputTokens ?? 0);
 	return {
+		...(cached > 0 ? { cachedInputTokens: cached } : {}),
 		inputTokens: a.inputTokens + b.inputTokens,
 		outputTokens: a.outputTokens + b.outputTokens,
 		totalTokens: a.totalTokens + b.totalTokens,

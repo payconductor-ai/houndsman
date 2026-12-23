@@ -11,6 +11,7 @@ import type { FindingsStateFile } from "../findings-state";
 import { currentBranch } from "../pr-context";
 import { type RunStatus, touchRunStatus } from "../run-status";
 import type { RepoIdentity, ReviewRecord, StorageProvider } from "../storage/types";
+import { isDisputed } from "../verdicts";
 
 export type StatusFindings = {
 	blocking: number;
@@ -25,6 +26,8 @@ export type StatusQueue = {
 	execute: number;
 	/** Ainda não triados. */
 	pending: number;
+	/** Sem acordo entre as sessões do verificador, à espera de decisão. */
+	disputed: number;
 	/** Correção em andamento (`execState: in_progress`). */
 	inProgress: number;
 };
@@ -57,12 +60,16 @@ function summarizeState(state: FindingsStateFile | null): {
 		suggestion: 0,
 		nit: 0,
 	};
-	const queue: StatusQueue = { execute: 0, pending: 0, inProgress: 0 };
+	const queue: StatusQueue = { execute: 0, pending: 0, disputed: 0, inProgress: 0 };
 	for (const finding of Object.values(state?.findings ?? {})) {
 		if (!finding.present) continue;
 		// `ignore` é decisão explícita: fica visível na triagem, mas não conta
 		// no veredito nem na fila de correção.
 		if (finding.decision === "ignore") continue;
+		if (isDisputed(finding)) {
+			queue.disputed += 1;
+			continue;
+		}
 		findings[finding.severity] += 1;
 		if (finding.decision === "pending") queue.pending += 1;
 		if (finding.decision === "execute" && finding.execState !== "done") {

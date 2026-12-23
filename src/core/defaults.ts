@@ -74,8 +74,8 @@ export const DEFAULT_BRIEF_SNIPPET_CHARS = 24_000;
 export const DEFAULT_BRIEF_SNIPPET_CHARS_PER_FILE = 4_000;
 
 /** Mesmos limites para o revisor de fluxo (`general`), que vê todos os arquivos. */
-export const GENERAL_BRIEF_SNIPPET_CHARS = 32_000;
-export const GENERAL_BRIEF_SNIPPET_CHARS_PER_FILE = 5_000;
+export const GENERAL_BRIEF_SNIPPET_CHARS = 80_000;
+export const GENERAL_BRIEF_SNIPPET_CHARS_PER_FILE = 24_000;
 
 /** Fração do teto dividida igualmente entre os arquivos (o resto vai por churn). */
 export const BRIEF_SNIPPET_FLOOR_RATIO = 0.5;
@@ -129,12 +129,15 @@ export const GENERAL_REVIEW_MAX_LINES = 900;
  */
 export const GENERAL_SKIM_MAX_FILES = 200;
 
-/** Diff por arquivo no recorte de fluxo — profundidade em vez de cobertura. */
-export const GENERAL_FLOW_SNIPPET_CHARS_PER_FILE = 2_000;
+/**
+ * Diff por arquivo no recorte de fluxo. Com 2.000 caracteres o arquivo central da
+ * mudança chegava cortado no meio da função; o teto real é o total do brief.
+ */
+export const GENERAL_FLOW_SNIPPET_CHARS_PER_FILE = 24_000;
 
 /**
  * A partir daqui o `general` é **fatiado** em grupos de arquivos (chunks), cada
- * um com seu brief e seu relatório; a reconciliação lê só os digests.
+ * um com seu brief e seu relatório; a revisão entre grupos segue os fluxos no código.
  */
 export const GENERAL_CHUNK_MIN_LINES = 1_200;
 
@@ -146,6 +149,16 @@ export const GENERAL_CHUNK_MAX_FILES = 20;
 
 /** Teto de grupos; o excedente entra como índice (`skim`) do grupo mais próximo. */
 export const GENERAL_MAX_CHUNKS = 6;
+
+/**
+ * A partir daqui a PR é **muito grande**: o teto de custo não cresce mais, então o
+ * plano encolhe para o que é crítico (menos grupos com patch, domínios mais curtos,
+ * segunda opinião só nos primeiros grupos). O resto continua no índice.
+ */
+export const HUGE_PR_LINES = 3_000;
+export const HUGE_PR_MAX_CHUNKS = 5;
+export const HUGE_PR_MAX_FILES_PER_BRIEF = 20;
+export const HUGE_PR_SECOND_OPINIONS = 2;
 
 /** Retentativas default quando a saída do watchdog é inválida. */
 export const DEFAULT_HUNT_RETRIES = 1;

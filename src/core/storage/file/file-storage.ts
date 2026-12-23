@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FINDINGS_STATE_VERSION, type FindingsStateFile } from "../../findings-state";
+import { type RunFindingRecord, type RunRecord, triageFieldsOf } from "../../run-ledger";
 import { systemClock } from "../../services/clock";
 import { ProjectFiles } from "../../services/project-files";
 import type {
@@ -23,6 +24,10 @@ import type {
 const REVIEW_FILE = "review.json";
 const FINDINGS_FILE = "findings.json";
 const ARTIFACTS_FILE = "artifacts.json";
+/** Registro permanente: fora das pastas de review, que podem ser apagadas. */
+const LEDGER_FILE = "ledger.json";
+
+type Ledger = { runs: Record<string, { run: RunRecord; findings: RunFindingRecord[] }> };
 
 /** Provider em arquivos sob uma raiz global. */
 export class FileStorageProvider implements StorageProvider {
@@ -155,6 +160,75 @@ export class FileStorageProvider implements StorageProvider {
 			reviewedAt: state.reviewed?.at,
 			updatedAt: state.updatedAt || systemClock(),
 		});
+		this.propagateTriage(reviewId, state);
+	}
+
+	/** Leva as decisões atuais às execuções registradas da review. */
+	private propagateTriage(reviewId: string, state: FindingsStateFile): void {
+		const ledger = this.readLedger();
+		const own = Object.values(ledger.runs).filter(
+			(item) => item.run.reviewId === reviewId,
+		);
+		if (own.length === 0) return;
+		const byFingerprint = new Map(
+			Object.values(state.findings).map((finding) => [
+				finding.fingerprint,
+				finding,
+			]),
+		);
+		for (const item of own) {
+			item.findings = item.findings.map((record) => {
+				const finding = byFingerprint.get(record.key);
+				if (!finding || record.stage !== "triage") return record;
+				const {
+					severity: _severity,
+					present: _present,
+					...triage
+				} = triageFieldsOf(finding);
+				return { ...record, ...triage };
+			});
+		}
+		this.writeJson(join(this.root, LEDGER_FILE), ledger);
+	}
+
+	// -----------------------------------------------------------------------
+	// Registro permanente das execuções
+	// -----------------------------------------------------------------------
+
+	recordRun(run: RunRecord, findings: readonly RunFindingRecord[]): void {
+		const ledger = this.readLedger();
+		ledger.runs[run.id] = { run, findings: [...findings] };
+		this.writeJson(join(this.root, LEDGER_FILE), ledger);
+	}
+
+	listRuns(repoKey?: string): RunRecord[] {
+		return Object.values(this.readLedger().runs)
+			.map((item) => item.run)
+			.filter((run) => !repoKey || run.repoKey === repoKey)
+			.sort((a, b) => b.finishedAt.localeCompare(a.finishedAt));
+	}
+
+	listRunFindings(runIds?: readonly string[]): RunFindingRecord[] {
+		const wanted = runIds ? new Set(runIds) : null;
+		return Object.values(this.readLedger().runs)
+			.filter((item) => !wanted || wanted.has(item.run.id))
+			.flatMap((item) => item.findings);
+	}
+
+	linkRunsToPr(repoKey: string, branch: string, prNumber: number): number {
+		const ledger = this.readLedger();
+		const targets = Object.values(ledger.runs).filter(
+			({ run }) =>
+				run.repoKey === repoKey && run.branch === branch && !run.prNumber,
+		);
+		for (const { run } of targets) run.prNumber = prNumber;
+		if (targets.length > 0) this.writeJson(join(this.root, LEDGER_FILE), ledger);
+		return targets.length;
+	}
+
+	private readLedger(): Ledger {
+		const raw = this.files.readJson<Ledger>(join(this.root, LEDGER_FILE));
+		return raw?.runs ? raw : { runs: {} };
 	}
 
 	// -----------------------------------------------------------------------

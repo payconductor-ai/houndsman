@@ -7,7 +7,9 @@
  * vence qualquer yolo). Nenhuma config global do maki é alterada.
  */
 
+import type { ModelPrice } from "../ai/pricing";
 import { balancedObjects, extractJsonObject, tryParseJson } from "../json-recovery";
+import { TurnGuard } from "./turn-guard";
 
 export { extractJsonObject };
 
@@ -46,6 +48,10 @@ export type MakiRunRequest = {
 	resume?: string;
 	/** Teto de turnos do processo (`--max-turns` do maki). */
 	maxTurns?: number;
+	/** Verba da sessão em dólares: perto dela, a sessão é interrompida e conclui. */
+	maxCostUsd?: number;
+	/** Reserva do teto de custo usada por esta sessão. */
+	costKey?: string;
 	/** Timeout do processo (ms). */
 	timeoutMs: number;
 };
@@ -114,9 +120,22 @@ export type MakiJsonOutput = {
 };
 
 /** Tipo de passada (define o orçamento de turnos). */
-export type MakiPassKind = "base" | "general" | "checklist" | "adversarial" | "resume";
+export type MakiPassKind =
+	| "base"
+	| "general"
+	| "checklist"
+	| "adversarial"
+	| "verify"
+	| "reconcile"
+	| "continue"
+	| "resume";
 
-/** Orçamento de turnos derivado do tamanho do brief e do número de arquivos. */
+/**
+ * Orçamento de turnos derivado do tamanho do brief e do número de arquivos.
+ *
+ * É um limite de verdade (`TurnGuard`), então acompanha a exploração que o brief
+ * concede. A mediana das sessões fica entre 13 e 30 turnos.
+ */
 export function makiTurnBudget(
 	kind: MakiPassKind,
 	input: { briefChars?: number; files?: number } = {},
@@ -128,34 +147,45 @@ export function makiTurnBudget(
 	switch (kind) {
 		case "resume":
 			return 8;
+		case "continue":
+			return clamp(10 + files * 3, 14, 50);
 		case "checklist":
 			return clamp(16 + Math.ceil(files / 2), 16, 40);
 		case "adversarial":
 			return clamp(
-				30 + Math.ceil(briefChars / 3_000) + Math.ceil(files / 2),
-				30,
-				90,
+				20 + Math.ceil(briefChars / 5_000) + Math.ceil(files / 2),
+				24,
+				45,
 			);
+		case "verify":
+			// Refutar exige subir aos chamadores: a base é alta mesmo com um achado.
+			return clamp(24 + files * 6, 30, 48);
+		case "reconcile":
+			return 30;
 		case "general":
-			return clamp(40 + Math.ceil(briefChars / 2_500) + files * 2, 50, 200);
+			return clamp(30 + Math.ceil(briefChars / 4_000) + files, 40, 80);
 		default:
-			return clamp(28 + Math.ceil(briefChars / 2_500) + files * 2, 36, 120);
+			return clamp(24 + Math.ceil(briefChars / 4_000) + files, 30, 50);
 	}
 }
 
 /** Argumentos do processo (o prompt vai por stdin). */
 export function makiArgs(model: string, resume?: string, maxTurns?: number): string[] {
+	const limited = maxTurns !== undefined && maxTurns > 0;
 	return [
 		"-p",
 		"--output-format",
-		"json",
+		// Só o modo contínuo permite interromper a sessão no limite de turnos.
+		...(limited
+			? ["stream-json", "--input-format", "stream-json", "--verbose"]
+			: ["json"]),
 		"--model",
 		model,
 		"--disallowed-tools",
 		MAKI_DISALLOWED_TOOLS,
 		"--append-system-prompt",
 		MAKI_REVIEW_SYSTEM_PROMPT,
-		...(maxTurns && maxTurns > 0 ? ["--max-turns", String(maxTurns)] : []),
+		...(limited ? ["--max-turns", String(maxTurns)] : []),
 		...(resume ? ["--resume", resume] : []),
 	];
 }
@@ -163,13 +193,25 @@ export function makiArgs(model: string, resume?: string, maxTurns?: number): str
 /** Runner real, via `Bun.spawn`. */
 export class SpawnMakiRunner implements MakiProcessRunner {
 	private readonly binary: string;
+	private readonly price?: ModelPrice;
 
-	constructor(binary: string) {
+	/** Sem `price`, a verba em dólares não é acompanhada: vale só o limite de turnos. */
+	constructor(binary: string, price?: ModelPrice) {
 		this.binary = binary;
+		this.price = price;
 	}
 
 	async run(request: MakiRunRequest): Promise<MakiRunResult> {
 		const started = Date.now();
+		const guard =
+			request.maxTurns && request.maxTurns > 0
+				? new TurnGuard(
+						request.maxTurns,
+						request.maxCostUsd !== undefined && this.price
+							? { maxUsd: request.maxCostUsd, price: this.price }
+							: undefined,
+					)
+				: null;
 		let timedOut = false;
 		try {
 			const proc = Bun.spawn(
@@ -187,8 +229,13 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 			);
 
 			try {
-				proc.stdin.write(request.prompt);
-				void Promise.resolve(proc.stdin.end()).catch(() => {});
+				if (guard) {
+					proc.stdin.write(guard.start(request.prompt));
+					void Promise.resolve(proc.stdin.flush()).catch(() => {});
+				} else {
+					proc.stdin.write(request.prompt);
+					void Promise.resolve(proc.stdin.end()).catch(() => {});
+				}
 			} catch {
 				// O processo pode ter encerrado antes de ler o stdin; o exit code
 				// e o stderr abaixo explicam o motivo.
@@ -199,23 +246,44 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 			// os pipes segura o EOF mesmo depois que o processo direto morre.
 			const stdoutReader = proc.stdout.getReader();
 			const stderrReader = proc.stderr.getReader();
+			const obey = (raw: string): void => {
+				const step = guard?.feed(raw);
+				try {
+					if (step?.send) {
+						proc.stdin.write(step.send);
+						void Promise.resolve(proc.stdin.flush()).catch(() => {});
+					}
+					if (step?.end) void Promise.resolve(proc.stdin.end()).catch(() => {});
+				} catch {
+					// O processo encerrou antes: o exit code explica.
+				}
+			};
 			const readAll = async (
 				reader: ReadableStreamDefaultReader<Uint8Array>,
+				onLine?: (line: string) => void,
 			): Promise<string> => {
 				const decoder = new TextDecoder();
 				let text = "";
+				let seen = 0;
 				try {
 					for (;;) {
 						const { done, value } = await reader.read();
 						if (done) break;
 						text += decoder.decode(value, { stream: true });
+						if (!onLine) continue;
+						for (;;) {
+							const end = text.indexOf("\n", seen);
+							if (end < 0) break;
+							onLine(text.slice(seen, end));
+							seen = end + 1;
+						}
 					}
 				} catch {
 					// Leitura cancelada no timeout: devolve o que já chegou.
 				}
 				return text + decoder.decode();
 			};
-			const stdoutPromise = readAll(stdoutReader);
+			const stdoutPromise = readAll(stdoutReader, guard ? obey : undefined);
 			const stderrPromise = readAll(stderrReader);
 			const timer = setTimeout(
 				() => {
@@ -231,9 +299,14 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 			}
 			const [stdout, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
 			const durationMs = Date.now() - started;
-			const parsed = parseMakiOutput(stdout);
+			const parsed = guard?.output() ?? parseMakiOutput(stdout);
 			const metrics = metricsFrom(parsed, durationMs);
+			// Sessão morta no timeout não informa custo, mas gastou.
+			if (metrics.costUsd === undefined && guard && guard.costUsd > 0) {
+				metrics.costUsd = guard.costUsd;
+			}
 			applyTurnBudget(metrics, request.maxTurns, parsed);
+			if (guard?.interrupted) metrics.budgetExceeded = true;
 
 			if (timedOut) {
 				return {

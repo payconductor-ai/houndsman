@@ -20,10 +20,16 @@ import { summarizeBusiness } from "../business-summary";
 import type { HoundsmanConfig } from "../config";
 import { allowedSkipped, skippedIsFragile } from "../defaults";
 import { declaredFilePath, occurrenceKey } from "../finding-identity";
-import { buildStateFromFindings } from "../findings-state";
+import { buildStateFromFindings, type FindingsStateFile } from "../findings-state";
 import { syncResolvedThreads } from "../github-review";
+import { costCapNote } from "../hunt/cost-cap";
 import type { JevCandidatesFile } from "../jev";
-import { displayPath, OUTPUT_FORMAT_PATH, REVIEW_RESUME_FILE } from "../paths";
+import {
+	displayPath,
+	OUTPUT_FORMAT_PATH,
+	REVIEW_RESUME_FILE,
+	VERIFICATION_FILE,
+} from "../paths";
 import { ProjectConfig } from "../project-config";
 import {
 	type ManifestAi,
@@ -37,14 +43,23 @@ import { type ResumeDomain, renderReviewResume } from "../renderers/resume-rende
 import {
 	dedupeFindings,
 	dedupeFindingsWithStats,
+	type MergedFinding,
 	nearbyDuplicateGroups,
 	type WatchdogReport,
 } from "../report-builder";
 import { attributeEmergentRules } from "../rule-attribution";
+import { buildRunRecord, type LedgerDropped, runFindingsOf } from "../run-ledger";
 import { writeRunStatus } from "../run-status";
 import { systemClock } from "../services/clock";
 import { anchorReports, severityAnchoringMessages } from "../severity";
 import type { Rule } from "../types";
+import { isDisputed } from "../verdicts";
+import {
+	applyVerification,
+	verificationIndex,
+	verificationKey,
+	verificationMessage,
+} from "../verification";
 import { findWatchdog } from "../watchdog-registry";
 import { carryOverAnchored } from "./anchored-carryover";
 import { mergeCarryover } from "./carryover";
@@ -261,7 +276,7 @@ export class FinalizePipeline {
 		if (status !== "reviewing") {
 			const state = ctx.storage.readFindings(ctx.review.id);
 			const present = Object.values(state?.findings ?? {}).filter(
-				(finding) => finding.present,
+				(finding) => finding.present && !isDisputed(finding),
 			);
 			return {
 				reportPath: ctx.storage.location(ctx.review.id),
@@ -308,6 +323,19 @@ export class FinalizePipeline {
 		// escopo do diff ou no conteúdo atual do arquivo. O motivo vai para o
 		// manifesto (`ingestion.coerced`) — o descarte é auditável.
 		const project = new ProjectConfig(config);
+		// Verificação independente (quando o harness a executou): uma confirmação com
+		// prova vence as heurísticas de texto/escopo da adjudicação.
+		const verification = ctx.work.readVerification();
+		const verdicts = verificationIndex(verification);
+		if (verification) {
+			ctx.storage.writeArtifact(ctx.review.id, {
+				name: VERIFICATION_FILE,
+				kind: "verification",
+				content: `${JSON.stringify(verification, null, 2)}\n`,
+			});
+		} else {
+			ctx.storage.deleteArtifact(ctx.review.id, VERIFICATION_FILE);
+		}
 		const adjudicated = adjudicateReports(mergedReports, {
 			scope: classification.changedScope ?? {},
 			deleted: classification.deleted,
@@ -320,19 +348,31 @@ export class FinalizePipeline {
 					: watchdogId;
 				return findWatchdog(config, baseId)?.facts ?? [];
 			},
+			isConfirmed: (finding) =>
+				verdicts.get(verificationKey(finding))?.verdict === "confirmado",
 		});
 		const adjudication = adjudicationMessage(adjudicated);
 		if (adjudication) messages.push(adjudication);
+		const verified = applyVerification(adjudicated.reports, verification);
+		const verifiedNote = verificationMessage(verification, verified.removed);
+		if (verifiedNote) messages.push(verifiedNote);
+		if (verification && verification.totals.failedGroups > 0) {
+			messages.push(
+				`Verificação incompleta: ${verification.totals.failedGroups} sessão(ões) sem resposta — na falta de um voto, o achado segue na triagem.`,
+			);
+		}
+		const costNote = costCapNote(this.huntReport());
+		if (costNote) messages.push(costNote);
 		const evidenceNote = evidenceWarningMessage(adjudicated);
 		if (evidenceNote) messages.push(evidenceNote);
 		const propagation = propagationMessage(adjudicated.propagations);
 		if (propagation) messages.push(propagation);
-		const speculative = speculativeMessage(speculativeActions(adjudicated.reports));
+		const speculative = speculativeMessage(speculativeActions(verified.reports));
 		if (speculative) messages.push(speculative);
 		// Atribuição de regra: achado emergente que descreve uma regra declarada
 		// herda `ruleId` (e, com ele, a severidade do catálogo). Sem isso o mesmo
 		// defeito sai attention numa run e blocking na seguinte.
-		const attribution = attributeEmergentRules(adjudicated.reports, config);
+		const attribution = attributeEmergentRules(verified.reports, config);
 		if (attribution.attributed.length > 0) {
 			messages.push(
 				`Atribuição: ${attribution.attributed.length} achado(s) emergente(s) herdaram a regra declarada.`,
@@ -416,13 +456,27 @@ export class FinalizePipeline {
 				headSha: classification.headSha,
 			},
 		);
+		// O verificador acabou de derrubar este achado: o ciclo anterior não pode
+		// trazê-lo de volta. Decisão humana já registrada continua valendo.
+		const refuted = new Set(
+			verified.removed
+				.filter((item) => item.reason !== "mesma-causa")
+				.map((item) => occurrenceKey(item.finding)),
+		);
+		const previousDecisions = ctx.storage.readFindings(ctx.review.id)?.findings ?? {};
+		const revived = carried.filter(
+			(finding) =>
+				!refuted.has(occurrenceKey(finding)) ||
+				(finding.id !== undefined &&
+					(previousDecisions[finding.id]?.decision ?? "pending") !== "pending"),
+		);
 		const merged = mergeCarryover(deduped.findings, [
 			...(classification.carryover ?? []),
-			...carried,
+			...revived,
 		]);
-		if (carried.length > 0) {
+		if (revived.length > 0) {
 			messages.push(
-				`Preservados: ${carried.length} achado(s) do ciclo anterior com o trecho ancorado ainda presente (não re-reportados nesta passada).`,
+				`Preservados: ${revived.length} achado(s) do ciclo anterior com o trecho ancorado ainda presente (não re-reportados nesta passada).`,
 			);
 		}
 		const emitted = reports.reduce((sum, report) => sum + report.findings.length, 0);
@@ -515,9 +569,16 @@ export class FinalizePipeline {
 				.filter((finding) => finding.decision === "ignore")
 				.map((finding) => occurrenceKey(finding)),
 		);
-		const reported = merged.filter(
-			(finding) => !finding.id || state.findings[finding.id]?.decision !== "ignore",
+		const stateOf = (finding: MergedFinding) =>
+			finding.id ? state.findings[finding.id] : undefined;
+		const undiscarded = merged.filter(
+			(finding) => stateOf(finding)?.decision !== "ignore",
 		);
+		// Sem acordo entre as sessões: lista própria, fora do veredito.
+		const waiting = (finding: MergedFinding) =>
+			isDisputed(stateOf(finding) ?? finding);
+		const disputed = undiscarded.filter(waiting);
+		const reported = undiscarded.filter((finding) => !waiting(finding));
 		const reportedReports = reports.map((report) => ({
 			...report,
 			findings: report.findings.filter(
@@ -562,6 +623,17 @@ export class FinalizePipeline {
 				reason: item.reason,
 				detail: item.detail,
 			})),
+			...verified.removed.map((item) => ({
+				watchdogId: item.watchdogId,
+				file: item.finding.file,
+				rule: item.finding.rule,
+				line: item.finding.line,
+				reason: item.reason,
+				detail: item.detail,
+				message: item.finding.message,
+				severity: item.finding.severity,
+				...(item.mergedInto ? { mergedInto: item.mergedInto } : {}),
+			})),
 			...(deduped.stats.merged ?? []).map((item) => ({
 				watchdogId: item.watchdogId,
 				file: item.file,
@@ -583,6 +655,7 @@ export class FinalizePipeline {
 				raw: rawFindings,
 				persisted: persistedFindings,
 				dropped,
+				...(verification ? { verification: verification.totals } : {}),
 				dedupe: deduped.stats,
 				coverage: coverageDomains.map((domain) => ({
 					watchdogId: domain.id,
@@ -608,6 +681,7 @@ export class FinalizePipeline {
 				business,
 				classification,
 				findings: reported,
+				disputed,
 				technical,
 				domains,
 				funnel: {
@@ -615,7 +689,15 @@ export class FinalizePipeline {
 					persisted: persistedFindings,
 					dropped: countDropped(dropped),
 				},
+				removedByVerifier: verified.removed.map((item) => ({
+					file: item.finding.file,
+					line: item.finding.line,
+					message: item.finding.message,
+					reason: item.reason.replace("verificador:", ""),
+					detail: item.detail,
+				})),
 				candidates: jev.available ? jev.candidates : undefined,
+				costNote: costNote ?? undefined,
 			}),
 		});
 
@@ -628,6 +710,11 @@ export class FinalizePipeline {
 		messages.push(
 			`Resumo: ${REVIEW_RESUME_FILE} — ${blockers} bloqueante(s), ${attention} atenção.`,
 		);
+		if (disputed.length > 0) {
+			messages.push(
+				`Sem acordo: ${disputed.length} achado(s) em lista separada, fora da contagem acima.`,
+			);
+		}
 		messages.push("→ houndsman resume");
 
 		// Gate de cobertura: "faltam" são arquivos do brief que o watchdog não
@@ -729,6 +816,7 @@ export class FinalizePipeline {
 			);
 		}
 
+		this.recordRun(state, dropped, now);
 		writeRunStatus(ctx.storage, ctx.review.id, { status: "review_done" });
 		// O staging já cumpriu o papel (briefs/findings/contexto estão no storage).
 		ctx.work.clean();
@@ -739,6 +827,51 @@ export class FinalizePipeline {
 			attention,
 			messages,
 		};
+	}
+
+	/** Relatório do harness desta rodada; o de uma rodada anterior não vale. */
+	private huntReport(): unknown {
+		const { storage, review } = this.ctx;
+		try {
+			const report = JSON.parse(
+				storage.readArtifact(review.id, "hunt-report.json")?.content ?? "null",
+			) as { startedAt?: string } | null;
+			const since = storage.getReview(review.id)?.startedAt;
+			return since && (report?.startedAt ?? "") < since ? null : report;
+		} catch {
+			return null;
+		}
+	}
+
+	/** Fotografa a execução no registro permanente (base do dashboard). */
+	private recordRun(
+		state: FindingsStateFile,
+		dropped: readonly LedgerDropped[],
+		finishedAt: string,
+	): void {
+		const { storage } = this.ctx;
+		const review = storage.getReview(this.ctx.review.id) ?? this.ctx.review;
+		const read = (name: string): unknown => {
+			try {
+				return JSON.parse(
+					storage.readArtifact(review.id, name)?.content ?? "null",
+				);
+			} catch {
+				return null;
+			}
+		};
+		const run = buildRunRecord({
+			review,
+			finishedAt,
+			sources: {
+				manifest: read("manifest.json"),
+				huntReport: read("hunt-report.json"),
+				classification: read("classification.json"),
+				aiUsage: read("ai-usage.json"),
+			},
+			prices: this.config.ai?.prices,
+		});
+		storage.recordRun(run, runFindingsOf(run.id, state, dropped));
 	}
 
 	/**

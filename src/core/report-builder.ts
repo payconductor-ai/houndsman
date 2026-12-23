@@ -20,6 +20,7 @@ import {
 	textTokens,
 } from "./finding-identity";
 import { SEVERITY_ORDER, type Severity, severityRank } from "./types";
+import type { FindingVerification } from "./verdicts";
 
 /**
  * Entrada de `skipped` com motivo legível (`arquivo (budget)`, `arquivo — X`).
@@ -56,8 +57,10 @@ export type Finding = {
 	 * `core/severity.ts`; o valor emitido em `severity` é ignorado quando presente.
 	 */
 	impactClass?: string;
-	/** O achado foi reportado por duas passadas independentes (fluxo + adversarial). */
+	/** Confirmado com prova por uma sessão independente (verificador). */
 	corroborated?: boolean;
+	/** Resultado da verificação independente (quando rodou). */
+	verification?: FindingVerification;
 	/**
 	 * O trecho citado em `evidence` não foi localizado no arquivo (conferência do
 	 * finalize). O achado continua válido — o revisor confere antes de corrigir.
@@ -106,6 +109,12 @@ export type ContextSummary = {
 	objective?: string;
 	motivation?: string;
 	changeSummary?: string[];
+	/** Etapas que o autor declarou para depois (código ainda sem uso). */
+	planned?: string[];
+	/** Riscos que o autor já conhece e aceitou. */
+	risks?: string[];
+	/** Limites e decisões declarados pelo autor. */
+	limits?: string[];
 };
 
 const VALID_SEVERITIES = new Set<string>(SEVERITY_ORDER);
@@ -119,7 +128,18 @@ const CONTEXT_LIMITS = {
 	motivation: 480,
 	changeSummaryItem: 240,
 	changeSummaryItems: 6,
+	declaredItem: 280,
+	declaredItems: 8,
 } as const;
+
+/** Um achado sem acordo não esconde o repetido que se sustentou. */
+function mergeVerification(
+	preferred: FindingVerification | undefined,
+	other: FindingVerification | undefined,
+): FindingVerification | undefined {
+	if (preferred?.disputed && other && !other.disputed) return other;
+	return preferred ?? other;
+}
 
 /** Corta `value` em `max` caracteres, sinalizando com reticências. */
 function truncate(value: string, max: number): string {
@@ -438,6 +458,17 @@ export function parseContextSummary(raw: unknown): ContextSummary | null {
 		.filter((item): item is string => item !== undefined)
 		.slice(0, CONTEXT_LIMITS.changeSummaryItems);
 
+	const declared = (value: unknown): string[] | undefined => {
+		const items = (Array.isArray(value) ? value : [])
+			.map((item) => text(item, CONTEXT_LIMITS.declaredItem))
+			.filter((item): item is string => item !== undefined)
+			.slice(0, CONTEXT_LIMITS.declaredItems);
+		return items.length > 0 ? items : undefined;
+	};
+	const planned = declared(obj.planned);
+	const risks = declared(obj.risks);
+	const limits = declared(obj.limits);
+
 	if (!objective && !motivation && changeSummary.length === 0) return null;
 
 	const src = (obj.source ?? {}) as Record<string, unknown>;
@@ -449,7 +480,16 @@ export function parseContextSummary(raw: unknown): ContextSummary | null {
 		head: text(src.head),
 	};
 
-	return { available: true, source, objective, motivation, changeSummary };
+	return {
+		available: true,
+		source,
+		objective,
+		motivation,
+		changeSummary,
+		...(planned ? { planned } : {}),
+		...(risks ? { risks } : {}),
+		...(limits ? { limits } : {}),
+	};
 }
 
 /** Uma fusão do dedupe (quem sumiu e em quem). */
@@ -520,6 +560,8 @@ function mergeDuplicate(existing: MergedFinding, incoming: MergedFinding): Merge
 		impact: preferred.impact ?? other.impact,
 		impactClass: preferred.impactClass ?? other.impactClass,
 		foundAtSha: preferred.foundAtSha ?? other.foundAtSha,
+		corroborated: preferred.corroborated ?? other.corroborated,
+		verification: mergeVerification(preferred.verification, other.verification),
 		confidence: confidence > 0 ? confidence : undefined,
 	};
 }

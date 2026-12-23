@@ -63,5 +63,13 @@ export function runContextCommand(
 		content: `${brief}\n`,
 	});
 
+	// A PR descoberta pela branch identifica a revisão nas métricas; sem isso a
+	// mesma PR apareceria com e sem número.
+	const number = context.available ? context.source?.number : undefined;
+	if (number !== undefined && opts.prNumber === undefined) {
+		storage.updateReview(review.id, { prNumber: number });
+		storage.linkRunsToPr(repo.key, branch, number);
+	}
+
 	return { paths, context };
 }

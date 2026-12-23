@@ -25,7 +25,15 @@ export function mapUsage(raw: unknown): AiUsage {
 	const input = numberOrZero(usage.inputTokens ?? usage.promptTokens);
 	const output = numberOrZero(usage.outputTokens ?? usage.completionTokens);
 	const total = numberOrZero(usage.totalTokens) || input + output;
-	return { inputTokens: input, outputTokens: output, totalTokens: total, calls: 1 };
+	const details = usage.inputTokenDetails as { cacheReadTokens?: unknown } | undefined;
+	const cached = numberOrZero(details?.cacheReadTokens ?? usage.cachedInputTokens);
+	return {
+		inputTokens: input,
+		outputTokens: output,
+		totalTokens: total,
+		calls: 1,
+		...(cached > 0 ? { cachedInputTokens: cached } : {}),
+	};
 }
 
 function numberOrZero(value: unknown): number {

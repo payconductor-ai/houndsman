@@ -135,7 +135,12 @@ export class AstService {
 		if (maxCandidates <= 0) return buildImpact(analyses, importersByFile);
 
 		const changedSet = new Set(changed);
-		const candidates = this.candidateFiles(changed, maxCandidates);
+		// Os alterados vêm primeiro e fora do limite: são as ligações que dividem a PR
+		// em grupos, e um nome comum (`index`, `error`) sozinho esgotaria a busca.
+		const candidates = new Set([
+			...changed,
+			...this.candidateFiles(changed, maxCandidates),
+		]);
 		const cache = new Map<string, AstFacts | null>();
 
 		for (const candidate of candidates) {

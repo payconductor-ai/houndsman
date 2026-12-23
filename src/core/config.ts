@@ -6,6 +6,7 @@
  * (camada `houndsman/`) — único ponto de troca ao portar para outro repositório.
  */
 
+import type { ModelPrices } from "./ai/pricing";
 import type { AstLanguage } from "./ast/types";
 import { ProjectConfig } from "./project-config";
 import type { WatchdogDefinition } from "./types";
@@ -111,6 +112,11 @@ export type HoundsmanAi = {
 	maxCallsPerReview?: number;
 	/** Teto de tokens por review. */
 	maxTokensPerReview?: number;
+	/**
+	 * Preço por modelo, em US$ por milhão de tokens, para somar a preparação ao custo.
+	 * Só é preciso para modelo que o houndsman não conhece.
+	 */
+	prices?: ModelPrices;
 	/** Features do fluxo normal. */
 	features?: HoundsmanAiFeatures;
 	/** Overrides por watchdog. */
@@ -147,15 +153,29 @@ export type HoundsmanHunt = {
 	/** Tentativas extras quando a saída do watchdog é inválida (default: 1). */
 	retries?: number;
 	/**
-	 * Passada extra por watchdog para cobrir fluxos/invariantes/regras que a
-	 * primeira resposta não verificou (default: ligada).
+	 * Passada extra por watchdog. `"coverage"` (default) cobra só arquivos do brief
+	 * sem declaração; `true` cobra também um veredito por fluxo, invariante e regra;
+	 * `false` desliga.
 	 */
-	checklist?: boolean;
+	checklist?: boolean | "coverage";
+	/**
+	 * Verificação independente: uma sessão nova tenta refutar cada achado antes da
+	 * triagem e só retira o que tiver prova no código (default: ligada).
+	 */
+	verify?: boolean;
+	/** Entrega ao verificador os descartes comentados do repositório (default: sim). */
+	memory?: boolean;
 	/**
 	 * Passada adversarial do `general` nas 5 classes (credencial/estado,
-	 * capacidade, identificador, idempotência, contrato). Default: ligada.
+	 * capacidade, identificador, idempotência, contrato). `"large"` (default) roda só
+	 * em PR fatiada em grupos; `true` roda sempre.
 	 */
-	secondOpinion?: boolean;
+	secondOpinion?: boolean | "large";
+	/**
+	 * Teto máximo de custo por revisão, em dólares, com a preparação (default: 0,60;
+	 * `0` desliga). PR menor recebe um teto proporcional às linhas alteradas.
+	 */
+	maxCostUsd?: number;
 	/** Caminho explícito do binário (`HOUNDSMAN_MAKI_PATH` tem precedência). */
 	binaryPath?: string;
 };

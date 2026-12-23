@@ -1,7 +1,7 @@
 /**
  * Plano de grupos do `general` (PRs muito grandes).
  *
- * Congela a partição determinística: fluxo do modelo de intenção → arestas de
+ * Congela a partição determinística: afinidade por fluxo e por
  * import → orçamento por grupo, com o excedente virando índice (nunca sumindo).
  */
 
@@ -124,9 +124,10 @@ describe("planGeneralChunks", () => {
 		const flowA = files("src/a/", 7);
 		const flowB = files("src/b/", 7);
 		const orphan = "src/shared/orphan.ts";
+		// Cabe com o fluxo inteiro (7 × 90 + 50): só a ligação decide o grupo.
 		const churn = {
-			...churnOf([...flowA, ...flowB]),
-			[orphan]: { additions: 300, deletions: 0 },
+			...churnOf([...flowA, ...flowB], 90),
+			[orphan]: { additions: 50, deletions: 0 },
 		};
 		const plan = planGeneralChunks({
 			files: [...flowA, ...flowB, orphan],
@@ -137,7 +138,7 @@ describe("planGeneralChunks", () => {
 			]),
 			importers: { [flowA[0] as string]: [orphan] },
 		});
-		// O órfão pertence ao cluster do fluxo A: cai no mesmo grupo do vizinho,
+		// O órfão se liga ao fluxo A: cai no mesmo grupo do vizinho,
 		// não como um grupo isolado no fim.
 		const owner = plan.chunks.find((chunk) => chunk.files.includes(orphan));
 		const anchor = plan.chunks.find((chunk) =>
@@ -145,6 +146,25 @@ describe("planGeneralChunks", () => {
 		);
 		expect(owner?.index).toBe(anchor?.index);
 		expect(owner?.files.some((file) => flowB.includes(file))).toBe(false);
+	});
+
+	test("PR muito grande: patch no código crítico, resto no índice do código que cobre", () => {
+		const code = files("src/tela/", 40);
+		const critical = "src/payment/process.ts";
+		const test = "src/payment/process.test.ts";
+		const all = [...code, "docs/plano.md", test, critical];
+		const plan = planGeneralChunks({
+			files: all,
+			churn: { ...churnOf(all, 110), [test]: { additions: 900, deletions: 0 } },
+			importers: { [critical]: [test] },
+		});
+		const patched = plan.chunks.flatMap((chunk) => chunk.files);
+		expect(plan.lean).toBe(true);
+		expect(plan.chunks).toHaveLength(5);
+		expect(plan.chunks[0]?.files).toContain(critical);
+		expect(plan.chunks[0]?.skim).toContain(test);
+		expect(patched).not.toContain("docs/plano.md");
+		expect(chunkCoveredFiles(plan).sort()).toEqual([...all].sort());
 	});
 
 	test("é determinístico entre chamadas", () => {

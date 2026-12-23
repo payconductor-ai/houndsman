@@ -78,6 +78,13 @@ export type AdjudicationOptions = {
 	 * a convenção/fato.
 	 */
 	factsFor?: (watchdogId: string) => readonly string[];
+	/**
+	 * `true` quando o verificador confirmou o achado lendo o código.
+	 *
+	 * As heurísticas de texto e de escopo são palpites baratos: cedem a uma prova
+	 * conferida. A linha inexistente continua sendo descarte.
+	 */
+	isConfirmed?: (finding: Finding) => boolean;
 };
 
 export type Adjudication = {
@@ -512,8 +519,9 @@ export function adjudicateReports(
 		let changed = false;
 		const facts = options.factsFor?.(report.watchdogId) ?? [];
 		for (const finding of report.findings) {
-			const verdict = positiveVerdictRejection(finding);
-			const claim = claimRejection(finding, facts);
+			const confirmed = options.isConfirmed?.(finding) === true;
+			const verdict = confirmed ? undefined : positiveVerdictRejection(finding);
+			const claim = confirmed ? undefined : claimRejection(finding, facts);
 			const line = checkEvidence
 				? lineRejection(finding, options.readFile)
 				: undefined;
@@ -529,7 +537,7 @@ export function adjudicateReports(
 				verdict ??
 				claim ??
 				line ??
-				(checkScope
+				(checkScope && !confirmed
 					? scopeRejection(finding, options.scope, deleted, corroborated)
 					: undefined);
 			if (rejection) {

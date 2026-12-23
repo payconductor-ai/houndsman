@@ -24,6 +24,10 @@ Os dois modos produzem os mesmos artefatos, usam o mesmo staging e o mesmo ciclo
 
 ### Harness local (CLI) — profundidade por checklist
 
+> Por padrão a passada extra cobra só **arquivos não declarados** (`hunt.checklist: "coverage"`).
+> O veredito por fluxo, invariante e regra descrito abaixo só roda com `--checklist` ou
+> `hunt.checklist: true`.
+
 `houndsman hunt` usa o mesmo `prepare`/`finalize`, mas cada watchdog roda headless. Para não
 trocar profundidade por velocidade:
 
@@ -45,8 +49,15 @@ trocar profundidade por velocidade:
 - o modelo de intenção é congelado por `(repo, branch, headSha)` e reutilizado entre
   variantes/runs (salvo `--refresh-intent`); o `general` não sobrescreve o intent no meio da
   run — os briefs/checklist já derivaram do vigente;
-- cada passada recebe `--max-turns` derivado do brief/arquivos e `hunt-report.json` registra
-  `budgetExceeded`;
+- cada passada tem um limite de turnos e uma verba. O harness interrompe a sessão no limite, pede a
+  conclusão com o que já foi lido e **continua a mesma sessão** com os arquivos que faltaram;
+  `hunt-report.json` registra `budgetExceeded` e `continuation`;
+- a revisão tem **teto de custo** proporcional às linhas alteradas, com a preparação incluída e
+  máximo de US$ 0,60 (`hunt.maxCostUsd`; `--max-cost <usd>`; `0` desliga). A verificação tem verba
+  reservada, e o resumo avisa o que não rodou;
+- em PR com mais de 3.000 linhas o patch fica no código mais crítico; testes, docs e traduções vão
+  para o índice;
+- a segunda opinião roda por padrão só quando o `general` é fatiado (`--second-opinion` força);
 - o orçamento de exploração cresce com o tamanho do domínio (piso 6/10, teto 14/24 leituras);
 - a saída do maki concatena **todas** as mensagens do agente; o parser procura o último JSON
   válido (bloco cercado ou objeto balanceado), não o primeiro `{`;
@@ -59,6 +70,29 @@ trocar profundidade por velocidade:
   `secondOpinion.{costUsd,numTurns,findings}`) e a decisão sobre o modelo de intenção por
   watchdog. Desligue com `--no-checklist`/`--no-second-opinion` (ou
   `hunt.checklist`/`hunt.secondOpinion: false`).
+
+### Verificação independente dos achados
+
+Depois da busca e antes do `finalize`, o `hunt` abre sessões novas que tentam **derrubar** cada
+achado lendo o código. Cada veredito precisa citar `arquivo:linha` e o trecho literal; o
+harness confere a citação e, sem prova válida, o achado **fica** como `incerto`.
+
+- **ficam na triagem:** `confirmado` e `incerto`;
+- `confirmado` exige o **gatilho**: a linha de quem chama o código e os valores que causam o
+  problema. Em concorrência, exige também o acesso feito sem trava. Sem isso vira `incerto`;
+- **saem da triagem:** `refutado`, `sem-impacto`, `pre-existente`, `planejado`, `intencional` e os
+  duplicados da mesma causa. Os três primeiros só valem com prova no código; texto da PR não
+  basta;
+- nada some em silêncio: o resumo lista tudo em “Retirados pelo verificador”, com motivo e prova;
+- **só sai o que duas sessões retiraram:** uma segunda sessão contesta a primeira, nos dois
+  sentidos. Se elas discordam, o achado vai para a lista **Sem acordo**, com os dois
+  argumentos no cartão. Ela não conta no resultado, mas pode ter defeito real: olhe antes de
+  fechar a revisão;
+- descartes anteriores parecidos entram como pista, nunca como prova (`--no-memory` desliga);
+- se a sessão falhar, os achados daquele grupo continuam na triagem.
+
+`houndsman hunt verify` roda só esta etapa sobre os relatórios já gravados, antes do
+`--finalize`. Desligue com `--no-verify` ou `hunt.verify: false`.
 
 ### Golden set — medir em vez de contar
 
@@ -76,10 +110,13 @@ você já confirmou no código (âncora), usada para dar nota a uma execução:
 ```bash
 houndsman golden .houndsman/golden/<pr>.json              # todas as variantes da branch
 houndsman golden .houndsman/golden/<pr>.json --variant x  # uma variante
+houndsman golden export --branch <b>                      # gera o arquivo a partir da triagem
 ```
 
 - formato: `{ "version": 1, "commit": "abc1234", "expected": [{ "id", "file", "line",
   "tolerance", "match", "severity", "note" }] }`;
+- `noise` lista falsos positivos conhecidos (mesma âncora): o relatório conta quantos voltaram.
+  `cause` junta expectativas do mesmo defeito, para a nota ser por causa raiz;
 - cada expectativa é uma **âncora** (arquivo + faixa de linha + trecho), nunca um fingerprint;
   um finding comprova no máximo um defeito;
 - o `commit` é a referência do congelamento. Run que revisou **outro commit** é avaliada
@@ -241,7 +278,8 @@ arquivos da PR. Cada brief recebe no máximo `budgets.maxFilesPerBrief` arquivos
 - Acima de **~1.200 linhas alteradas** (ou **215 arquivos**) o `general` é **fatiado em
   grupos** (`general.1`, `general.2`, …; teto de 6): cada grupo tem até 20 arquivos/700 linhas
   de patch, o resto do grupo vira índice, e uma **reconciliação** (`briefs/general.md`) lê os
-  relatórios dos grupos para achar o que só aparece entre eles. Tudo continua no mesmo
+  relatórios dos grupos para achar o que só aparece entre eles (o harness a dispensa quando os
+  imports e fluxos conhecidos não ligam um grupo a outro). Tudo continua no mesmo
   `general` na triagem e na cobertura.
 - Isso mantém o contexto do subagente limitado mesmo num PR de 10k linhas com centenas de
   arquivos num único domínio.

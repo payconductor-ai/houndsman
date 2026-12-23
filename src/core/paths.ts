@@ -56,6 +56,9 @@ export const BUSINESS_BRIEF_FILE = "business-brief.md";
 /** Plano de grupos do `general` (PRs muito grandes) — lido pelo runner/finalize. */
 export const CHUNKS_FILE = "chunks.json";
 
+/** Vereditos da verificação independente dos achados. */
+export const VERIFICATION_FILE = "verification.json";
+
 /** Relatório da verificação de findings (artefato `verify.md`). */
 export const VERIFY_FILE = "verify.md";
 

@@ -5,6 +5,8 @@
  * caminho CLI (`houndsman hunt`), que usa o maki para executar os briefs.
  */
 
+export type { FindingVerifierOptions, VerifyEvent } from "./finding-verifier";
+export { FindingVerifier, groupByFile, parseGroups } from "./finding-verifier";
 export type {
 	HuntEvent,
 	HuntReport,
@@ -102,3 +104,5 @@ export {
 	summarizeRuleChecks,
 	withInferredRule,
 } from "./review-checks";
+export type { VerifyRunOptions } from "./verify-run";
+export { verifyStagedFindings } from "./verify-run";

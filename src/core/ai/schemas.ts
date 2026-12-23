@@ -58,6 +58,9 @@ export const ContextSummarySchema = z.object({
 	objective: text(400).optional(),
 	motivation: text(480).optional(),
 	changeSummary: textList(240, 6).optional(),
+	planned: textList(280, 8).optional(),
+	risks: textList(280, 8).optional(),
+	limits: textList(280, 8).optional(),
 });
 export type ContextSummaryPlan = z.infer<typeof ContextSummarySchema>;
 

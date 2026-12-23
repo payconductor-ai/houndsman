@@ -353,6 +353,27 @@ describe("AstService (integração)", () => {
 				symbol: "connect",
 				change: "signature",
 			});
+
+			// Com o limite tomado por um arquivo de fora, a ligação entre alterados fica.
+			writeFileSync("src/a-fora.ts", 'export const nota = "db";\n');
+			writeFileSync(
+				"src/orders.ts",
+				'import { connect } from "@app/db";\nexport const x = connect("x", 1);\n',
+			);
+			git(["add", "."]);
+			git(["commit", "-m", "alias"]);
+			const limited = new AstService(
+				{ ...config, ast: { aliases: { "@app/*": "src/*" }, maxImpactFiles: 1 } },
+				new GitRepository(),
+			);
+			const both = await limited.analyze(
+				parseEntries(git(["diff", "HEAD~2...HEAD", "--name-status"])),
+				collectDiff("HEAD~2", "HEAD"),
+				"HEAD~2",
+			);
+			expect((await limited.impact(both)).importers["src/db.ts"]).toEqual([
+				"src/orders.ts",
+			]);
 		} finally {
 			process.chdir(originalCwd);
 			rmSync(cwd, { recursive: true, force: true });

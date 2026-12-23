@@ -9,8 +9,10 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { FindingState } from "../findings-state";
 import {
 	commitMatches,
+	type GoldenExpectation,
 	type GoldenFinding,
 	type GoldenRunScore,
 	type GoldenSet,
@@ -95,6 +97,57 @@ export function goldenFindingsOf(
 			evidence: finding.evidence,
 			watchdogs: finding.watchdogIds,
 		}));
+}
+
+/**
+ * Congela a triagem de uma run como golden set: aceitos viram defeitos esperados;
+ * ignorados, ruído conhecido. Pendentes ficam de fora (ninguém os julgou).
+ */
+export function exportGoldenSet(
+	storage: StorageProvider,
+	repo: RepoIdentity,
+	options: Omit<GoldenOptions, "file">,
+): { set: GoldenSet; pending: number } {
+	const target = selectReviews(storage, repo, { ...options, file: "" })[0];
+	const findings = Object.values(storage.readFindings(target.id)?.findings ?? {});
+	const anchor = (finding: FindingState): GoldenExpectation => ({
+		id: finding.fingerprint,
+		file: normalizePath(finding.file),
+		line: finding.line ?? undefined,
+		// O arquivo e a linha não bastam: duas questões distintas cabem na mesma função.
+		match: distinctiveToken(finding),
+		note: finding.message.replace(/\s+/g, " ").slice(0, 200),
+	});
+	return {
+		set: {
+			version: 1,
+			title: labelOf(target) === "principal" ? target.branch : target.slug,
+			commit: target.headSha ?? target.reviewedSha,
+			expected: findings
+				.filter((finding) => finding.decision === "execute")
+				.map(anchor),
+			noise: findings
+				.filter((finding) => finding.decision === "ignore")
+				.map(anchor),
+		},
+		pending: findings.filter((finding) => finding.decision === "pending").length,
+	};
+}
+
+/** Identificador de código mais citado no achado (âncora textual do golden). */
+function distinctiveToken(
+	finding: Pick<FindingState, "message" | "evidence">,
+): string | undefined {
+	const counts = new Map<string, number>();
+	const text = `${finding.message} ${finding.evidence ?? ""}`;
+	for (const token of text.match(
+		/\b(?:[a-z]+[A-Z]\w+|[A-Z][a-z]+[A-Z]\w+|\w+_\w+)\b/g,
+	) ?? []) {
+		counts.set(token, (counts.get(token) ?? 0) + 1);
+	}
+	return [...counts.entries()].sort(
+		(a, b) => b[1] - a[1] || b[0].length - a[0].length || a[0].localeCompare(b[0]),
+	)[0]?.[0];
 }
 
 /** Runs alvo: slug > variante > todas as da branch. */

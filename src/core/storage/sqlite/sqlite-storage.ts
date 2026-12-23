@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { emptyState, type FindingsStateFile, reorder } from "../../findings-state";
+import { type RunFindingRecord, type RunRecord, triageFieldsOf } from "../../run-ledger";
 import { systemClock } from "../../services/clock";
 import type {
 	ArtifactRecord,
@@ -258,9 +259,9 @@ export class SQLiteStorageProvider implements StorageProvider {
 			`INSERT INTO findings
 				(id, review_id, short_id, fingerprint, rule_id, watchdog_ids, rule, severity,
 				 file, line, message, action, evidence, scenario, impact, confidence, basis,
-				 anchor, found_at_sha, count, present, decision, comment, exec_state, github,
-				 created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 anchor, found_at_sha, count, present, decision, comment, reason, verification,
+				 exec_state, github, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET
 				short_id = excluded.short_id,
 				fingerprint = excluded.fingerprint,
@@ -283,6 +284,8 @@ export class SQLiteStorageProvider implements StorageProvider {
 				present = excluded.present,
 				decision = excluded.decision,
 				comment = excluded.comment,
+				reason = excluded.reason,
+				verification = excluded.verification,
 				exec_state = excluded.exec_state,
 				github = excluded.github,
 				updated_at = excluded.updated_at`,
@@ -346,6 +349,8 @@ export class SQLiteStorageProvider implements StorageProvider {
 					finding.present ? 1 : 0,
 					finding.decision,
 					finding.comment ?? null,
+					finding.reason ?? null,
+					finding.verification ? JSON.stringify(finding.verification) : null,
 					finding.execState,
 					finding.github ? JSON.stringify(finding.github) : null,
 					finding.createdAt,
@@ -364,8 +369,113 @@ export class SQLiteStorageProvider implements StorageProvider {
 					);
 				}
 			}
+			this.propagateTriage(reviewId, state);
 		});
 		transaction();
+	}
+
+	/** Leva as decisões atuais às execuções registradas da review. */
+	private propagateTriage(reviewId: string, state: FindingsStateFile): void {
+		const rows = this.db
+			.query(
+				`SELECT f.run_id, f.key, f.data FROM run_findings f
+				   JOIN runs r ON r.id = f.run_id WHERE r.review_id = ?`,
+			)
+			.all(reviewId) as { run_id: string; key: string; data: string }[];
+		if (rows.length === 0) return;
+		const byFingerprint = new Map(
+			Object.values(state.findings).map((finding) => [
+				finding.fingerprint,
+				finding,
+			]),
+		);
+		const update = this.db.query(
+			"UPDATE run_findings SET data = ? WHERE run_id = ? AND key = ?",
+		);
+		for (const row of rows) {
+			const finding = byFingerprint.get(row.key);
+			if (!finding) continue;
+			const record = JSON.parse(row.data) as RunFindingRecord;
+			if (record.stage !== "triage") continue;
+			// A severidade e a presença são fatos daquela execução; só a decisão muda.
+			const {
+				severity: _severity,
+				present: _present,
+				...triage
+			} = triageFieldsOf(finding);
+			const data = JSON.stringify({ ...record, ...triage });
+			if (data !== row.data) update.run(data, row.run_id, row.key);
+		}
+	}
+
+	// -----------------------------------------------------------------------
+	// Registro permanente das execuções
+	// -----------------------------------------------------------------------
+
+	recordRun(run: RunRecord, findings: readonly RunFindingRecord[]): void {
+		this.db.transaction(() => {
+			this.db.run("DELETE FROM run_findings WHERE run_id = ?", [run.id]);
+			this.db.run(
+				`INSERT INTO runs (id, review_id, repo_key, branch, pr_number, finished_at, data)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET
+					pr_number = excluded.pr_number,
+					finished_at = excluded.finished_at,
+					data = excluded.data`,
+				[
+					run.id,
+					run.reviewId,
+					run.repoKey,
+					run.branch,
+					run.prNumber ?? null,
+					run.finishedAt,
+					JSON.stringify(run),
+				],
+			);
+			const insert = this.db.query(
+				"INSERT OR REPLACE INTO run_findings (run_id, key, data) VALUES (?, ?, ?)",
+			);
+			for (const finding of findings) {
+				insert.run(run.id, finding.key, JSON.stringify(finding));
+			}
+		})();
+	}
+
+	listRuns(repoKey?: string): RunRecord[] {
+		const rows = (
+			repoKey
+				? this.db
+						.query(
+							"SELECT data, pr_number FROM runs WHERE repo_key = ? ORDER BY finished_at DESC",
+						)
+						.all(repoKey)
+				: this.db
+						.query(
+							"SELECT data, pr_number FROM runs ORDER BY finished_at DESC",
+						)
+						.all()
+		) as { data: string; pr_number: number | null }[];
+		return rows.map((row) => ({
+			...(JSON.parse(row.data) as RunRecord),
+			prNumber: row.pr_number ?? undefined,
+		}));
+	}
+
+	listRunFindings(runIds?: readonly string[]): RunFindingRecord[] {
+		const rows = this.db
+			.query("SELECT run_id, data FROM run_findings ORDER BY rowid")
+			.all() as { run_id: string; data: string }[];
+		const wanted = runIds ? new Set(runIds) : null;
+		return rows
+			.filter((row) => !wanted || wanted.has(row.run_id))
+			.map((row) => JSON.parse(row.data) as RunFindingRecord);
+	}
+
+	linkRunsToPr(repoKey: string, branch: string, prNumber: number): number {
+		return this.db.run(
+			"UPDATE runs SET pr_number = ? WHERE repo_key = ? AND branch = ? AND pr_number IS NULL",
+			[prNumber, repoKey, branch],
+		).changes;
 	}
 
 	// -----------------------------------------------------------------------

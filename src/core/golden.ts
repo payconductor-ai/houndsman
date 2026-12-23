@@ -31,6 +31,11 @@ export type GoldenExpectation = {
 	severity?: Severity;
 	/** Contexto para quem lê o relatório. */
 	note?: string;
+	/**
+	 * Causa raiz. Expectativas com a mesma causa são o mesmo defeito visto de
+	 * pontos diferentes: achar uma delas basta para o recall por causa.
+	 */
+	cause?: string;
 };
 
 /** Arquivo de golden set. */
@@ -40,6 +45,8 @@ export type GoldenSet = {
 	/** Commit em que os defeitos foram congelados. */
 	commit?: string;
 	expected: GoldenExpectation[];
+	/** Achados já descartados na triagem: reaparecer é ruído conhecido. */
+	noise?: GoldenExpectation[];
 };
 
 /** Finding normalizado para a avaliação. */
@@ -66,8 +73,12 @@ export type GoldenScore = {
 	total: number;
 	matched: GoldenMatch[];
 	missed: GoldenExpectation[];
-	/** Findings que não casam com nenhuma expectativa (ruído). */
+	/** Findings que não casam com nenhuma expectativa. */
 	unexpected: GoldenFinding[];
+	/** Dos `unexpected`, os que repetem um falso positivo já conhecido. */
+	knownNoise: GoldenMatch[];
+	/** Causas raiz distintas no golden e quantas foram encontradas. */
+	causes: { total: number; found: number };
 	/** Defeitos distintos cobertos (mesmo defeito = mesma âncora). */
 	issues: number;
 	/** Findings que repetem a mesma identidade (arquivo + regra) na run. */
@@ -76,7 +87,46 @@ export type GoldenScore = {
 	precision: number;
 };
 
-/** Parse tolerante: aceita `{ expected: [...] }` ou a lista direta. */
+/** Lê uma lista de âncoras, avisando os itens inválidos. */
+function parseExpectations(
+	list: readonly unknown[],
+	label: string,
+	warnings: string[],
+): GoldenExpectation[] {
+	const items: GoldenExpectation[] = [];
+	for (const [index, item] of list.entries()) {
+		if (typeof item !== "object" || item === null) {
+			warnings.push(`${label} ${index}: não é objeto.`);
+			continue;
+		}
+		const record = item as Record<string, unknown>;
+		const id = typeof record.id === "string" ? record.id.trim() : "";
+		const file = typeof record.file === "string" ? record.file.trim() : "";
+		if (!id || !file) {
+			warnings.push(`${label} ${index}: \`id\` e \`file\` são obrigatórios.`);
+			continue;
+		}
+		const severity =
+			typeof record.severity === "string" &&
+			SEVERITY_ORDER.includes(record.severity as Severity)
+				? (record.severity as Severity)
+				: undefined;
+		items.push({
+			id,
+			file: normalizePath(file),
+			line: typeof record.line === "number" ? record.line : undefined,
+			tolerance:
+				typeof record.tolerance === "number" ? record.tolerance : undefined,
+			match: typeof record.match === "string" ? record.match : undefined,
+			severity,
+			note: typeof record.note === "string" ? record.note : undefined,
+			cause: typeof record.cause === "string" ? record.cause : undefined,
+		});
+	}
+	return items;
+}
+
+/** Parse tolerante: aceita `{ expected: [...], noise?: [...] }` ou a lista direta. */
 export function parseGoldenSet(raw: unknown): {
 	set: GoldenSet | null;
 	warnings: string[];
@@ -91,50 +141,29 @@ export function parseGoldenSet(raw: unknown): {
 		return { set: null, warnings: ["golden set sem lista `expected`."] };
 	}
 
-	const expected: GoldenExpectation[] = [];
-	for (const [index, item] of list.entries()) {
-		if (typeof item !== "object" || item === null) {
-			warnings.push(`item ${index}: não é objeto.`);
-			continue;
-		}
-		const record = item as Record<string, unknown>;
-		const id = typeof record.id === "string" ? record.id.trim() : "";
-		const file = typeof record.file === "string" ? record.file.trim() : "";
-		if (!id || !file) {
-			warnings.push(`item ${index}: \`id\` e \`file\` são obrigatórios.`);
-			continue;
-		}
-		const severity =
-			typeof record.severity === "string" &&
-			SEVERITY_ORDER.includes(record.severity as Severity)
-				? (record.severity as Severity)
-				: undefined;
-		expected.push({
-			id,
-			file: normalizePath(file),
-			line: typeof record.line === "number" ? record.line : undefined,
-			tolerance:
-				typeof record.tolerance === "number" ? record.tolerance : undefined,
-			match: typeof record.match === "string" ? record.match : undefined,
-			severity,
-			note: typeof record.note === "string" ? record.note : undefined,
-		});
-	}
+	const header = Array.isArray(raw) ? {} : (raw as Record<string, unknown>);
+	const expected = parseExpectations(list, "item", warnings);
+	const noise = parseExpectations(
+		Array.isArray(header.noise) ? header.noise : [],
+		"ruído",
+		warnings,
+	);
 
-	if (expected.length === 0) {
+	// PR sem defeito também é um caso de teste: o certo ali é terminar com zero.
+	if (expected.length === 0 && noise.length === 0) {
 		return {
 			set: null,
 			warnings: [...warnings, "golden set sem expectativas válidas."],
 		};
 	}
 
-	const header = Array.isArray(raw) ? {} : (raw as Record<string, unknown>);
 	return {
 		set: {
 			version: 1,
 			title: typeof header.title === "string" ? header.title : undefined,
 			commit: typeof header.commit === "string" ? header.commit : undefined,
 			expected,
+			noise,
 		},
 		warnings,
 	};
@@ -207,6 +236,19 @@ export function scoreGolden(
 	}
 
 	const unexpected = findings.filter((_, index) => !used.has(index));
+	const noise = set.noise ?? [];
+	const knownNoise = unexpected.flatMap((finding): GoldenMatch[] => {
+		// A severidade não muda o assunto: ruído rebaixado continua sendo ruído.
+		const same = noise
+			.filter((item) => satisfies({ ...item, severity: undefined }, finding))
+			.sort((a, b) => distance(a, finding) - distance(b, finding))[0];
+		return same ? [{ expectation: same, finding }] : [];
+	});
+	const causeOf = (item: GoldenExpectation): string => item.cause ?? item.id;
+	const causes = {
+		total: new Set(set.expected.map(causeOf)).size,
+		found: new Set(matched.map((item) => causeOf(item.expectation))).size,
+	};
 	const anchors = new Set(
 		findings.map((finding) => `${normalizePath(finding.file)}:${finding.line ?? 0}`),
 	);
@@ -224,6 +266,8 @@ export function scoreGolden(
 		matched,
 		missed,
 		unexpected,
+		knownNoise,
+		causes,
 		issues: anchors.size,
 		duplicates: findings.length - occurrenceKeys.size,
 		recall: set.expected.length === 0 ? 0 : matched.length / set.expected.length,
@@ -366,6 +410,9 @@ export function renderGoldenReport(
 		`# Golden set${title}`,
 		"",
 		`**Defeitos congelados:** ${set.expected.length}` +
+			((set.noise?.length ?? 0) > 0
+				? ` · **falsos positivos conhecidos:** ${set.noise?.length}`
+				: "") +
 			(set.commit
 				? ` · **commit de referência:** \`${set.commit.slice(0, 7)}\``
 				: ""),
@@ -389,13 +436,14 @@ export function renderGoldenReport(
 		"> reportou corresponde a um defeito congelado. O resto pode ser achado legítimo",
 		"> ainda não triado — confirme antes de tratar como ruído.",
 		"",
-		"| Run | Escopo | Findings | Problemas | Recall | Precisão | Faltaram | Duplicados |",
-		"| --- | --- | --- | --- | --- | --- | --- | --- |",
+		"| Run | Escopo | Findings | Problemas | Recall | Causas | Precisão | Ruído conhecido | Faltaram | Duplicados |",
+		"| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
 		...runs.map(
 			(run) =>
 				`| \`${run.slug}\` | ${run.scope} | ${run.findings} | ${run.score.issues} | ` +
 				`${percent(run.score.recall)} (${run.score.matched.length}/${run.score.total}) | ` +
-				`${percent(run.score.precision)} | ${run.score.missed.length} | ${run.score.duplicates ?? 0} |`,
+				`${run.score.causes.found}/${run.score.causes.total} | ` +
+				`${percent(run.score.precision)} | ${run.score.knownNoise.length} | ${run.score.missed.length} | ${run.score.duplicates ?? 0} |`,
 		),
 		"",
 	];

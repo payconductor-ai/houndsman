@@ -178,6 +178,19 @@ export function collectPrContext(
 	};
 }
 
+/** Título e descrição completos da PR; `undefined` sem contexto coletado. */
+export function authorTextOf(raw: string | null): string | undefined {
+	if (!raw) return undefined;
+	try {
+		const context = JSON.parse(raw) as PrContextRaw;
+		if (!context.available) return undefined;
+		const text = [context.source?.title, context.body].filter(Boolean).join("\n\n");
+		return text.trim() || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Lê o `context-summary.json` (schema do subagente); null se ausente/inválido. */
 export function readContextSummary(filePath: string): ContextSummary | null {
 	if (!existsSync(filePath)) return null;
@@ -240,6 +253,9 @@ export function renderContextBrief(
 		"- `changeSummary`: no máximo 6 bullets (≤ 240 caracteres cada), focados em comportamento — não liste arquivos.",
 	);
 	lines.push(
+		"- `planned`/`risks`/`limits`: só o que o autor declarou, com a condição exata; omita se não houver.",
+	);
+	lines.push(
 		"- NÃO copie a descrição da PR: sintetize. Copie `source` do contexto bruto.",
 	);
 
@@ -259,4 +275,7 @@ const CONTEXT_SUMMARY_TEMPLATE = {
 	motivation:
 		"Por que a mudança é necessária, com o problema e o impacto (até 3 frases).",
 	changeSummary: ["Bullet de comportamento 1", "Bullet de comportamento 2"],
+	planned: ["Etapa que o autor deixa para depois (código ainda sem uso)"],
+	risks: ["Risco que o autor declara conhecer, com a condição exata"],
+	limits: ["Limite ou decisão deliberada do autor"],
 };

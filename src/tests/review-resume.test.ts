@@ -264,3 +264,27 @@ describe("summarizeDomains", () => {
 		});
 	});
 });
+
+test("sem acordo fica em seção própria e não muda o veredito", () => {
+	const md = renderReviewResume({
+		branch: "feat/x",
+		date: "2026-01-01",
+		classification: { files: {}, watchdogs: {} },
+		findings: [],
+		disputed: [
+			{
+				rule: "Lógica: valor",
+				severity: "attention",
+				file: "src/a.ts",
+				line: 3,
+				message: "valor errado",
+				action: "corrigir",
+				watchdogs: ["general"],
+			},
+		],
+	});
+	expect(md).toContain("## Sem acordo (1)");
+	expect(md).toContain("`src/a.ts:3` — valor errado");
+	expect(md).toContain("0 bloqueantes · 0 atenção");
+	expect(md).toContain("✅ Aprovado");
+});

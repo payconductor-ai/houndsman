@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineHoundsmanConfig } from "../core/config";
+import { CostCap, costCapNote } from "../core/hunt/cost-cap";
 import { type HuntEvent, HuntRunner, mergeChunkResults } from "../core/hunt/hunt-runner";
 import { requireMakiModel, resolveMakiModel } from "../core/hunt/maki-model";
 import {
@@ -30,6 +31,7 @@ import {
 	extractJsonObject,
 	MAKI_DISALLOWED_TOOLS,
 	MAKI_REVIEW_SYSTEM_PROMPT,
+	type MakiProcessRunner,
 	makiArgs,
 	makiTurnBudget,
 	parseMakiOutput,
@@ -195,9 +197,7 @@ describe("maki — contrato de execução", () => {
 		expect(large).toBeGreaterThan(small);
 		expect(makiTurnBudget("resume", { briefChars: 60_000, files: 20 })).toBe(8);
 		expect(makiTurnBudget("checklist", { briefChars: 1, files: 0 })).toBe(16);
-		expect(makiTurnBudget("general", { briefChars: 1_000_000, files: 500 })).toBe(
-			200,
-		);
+		expect(makiTurnBudget("general", { briefChars: 1_000_000, files: 500 })).toBe(80);
 	});
 
 	test("prompt inclui brief e proíbe escrita", () => {
@@ -1720,6 +1720,260 @@ describe("maki — general fatiado", () => {
 		} finally {
 			staging.cleanup();
 		}
+	});
+});
+
+describe("maki — etapas extras sob controle de custo", () => {
+	/** Roda um `general` com dois grupos e devolve o brief lido em cada sessão. */
+	async function runChunked(options: {
+		crossing?: boolean;
+		costCap?: CostCap;
+		secondOpinion?: boolean | "large";
+	}): Promise<{ first: string[]; adversarial: number; reportExists: boolean }> {
+		const staging = makeWork(["alpha"]);
+		const chunk = (index: number) => ({
+			id: `general.${index}`,
+			index,
+			files: ["src/alpha/a.ts"],
+			skim: [],
+			overflow: [],
+			boundary: [],
+			changedLines: 700,
+		});
+		try {
+			staging.work.writeChunks({
+				chunked: true,
+				totalFiles: 2,
+				changedLines: 1_400,
+				crossing: options.crossing,
+				chunks: [chunk(1), chunk(2)],
+			});
+			for (const id of ["general.1", "general.2", "general"]) {
+				staging.work.writeBrief(id, `brief-de-${id}-fim`);
+			}
+			const first: string[] = [];
+			let adversarial = 0;
+			const sessions: MakiProcessRunner = {
+				run: async (request) => {
+					const id =
+						/brief-de-(general(?:\.\d)?)-fim/.exec(request.prompt)?.[1] ??
+						"?";
+					if (first.includes(id)) adversarial++;
+					else first.push(id);
+					return {
+						ok: true,
+						text: JSON.stringify({
+							watchdogId: id,
+							reviewedFiles: [],
+							skipped: [],
+							findings: [],
+						}),
+						metrics: { durationMs: 1, costUsd: 0.1 },
+						stderr: "",
+						exitCode: 0,
+					};
+				},
+			};
+			await new HuntRunner({
+				work: staging.work,
+				root: staging.root,
+				projectName: "Proj",
+				model: "m",
+				apiKeyEnv: "X",
+				apiKey: "x",
+				concurrency: 1,
+				timeoutMs: 1_000,
+				retries: 0,
+				checklist: false,
+				secondOpinion: options.secondOpinion ?? false,
+				costCap: options.costCap,
+				runner: options.costCap?.meter(sessions) ?? sessions,
+			}).run(["general"]);
+			return {
+				first: first.sort(),
+				adversarial,
+				reportExists: existsSync(staging.work.findingFile("general")),
+			};
+		} finally {
+			staging.cleanup();
+		}
+	}
+
+	test("sem ligação entre grupos, a revisão entre grupos não roda", async () => {
+		const run = await runChunked({ crossing: false });
+		expect(run.first).toEqual(["general.1", "general.2"]);
+		// O finalize ainda encontra o relatório do `general`.
+		expect(run.reportExists).toBe(true);
+	});
+
+	test("com ligação entre grupos ela roda", async () => {
+		const run = await runChunked({ crossing: true });
+		expect(run.first).toEqual(["general", "general.1", "general.2"]);
+	});
+
+	test("no teto, os grupos são lidos e só as etapas extras param", async () => {
+		const costCap = new CostCap(0.1);
+		const run = await runChunked({ crossing: true, costCap, secondOpinion: true });
+		expect(run.first).toEqual(["general.1", "general.2"]);
+		expect(run.adversarial).toBe(0);
+		expect(costCap.report()?.skipped.sort()).toEqual([
+			"revisão entre grupos",
+			"segunda opinião",
+		]);
+	});
+
+	test("segunda opinião no modo padrão roda nos grupos da PR grande", async () => {
+		const run = await runChunked({ crossing: false, secondOpinion: "large" });
+		expect(run.adversarial).toBe(2);
+	});
+
+	test("segunda opinião no modo padrão não roda em PR pequena", async () => {
+		const staging = makeWork(["general"]);
+		let calls = 0;
+		try {
+			await new HuntRunner({
+				work: staging.work,
+				root: staging.root,
+				projectName: "Proj",
+				model: "m",
+				apiKeyEnv: "X",
+				apiKey: "x",
+				concurrency: 1,
+				timeoutMs: 1_000,
+				retries: 0,
+				checklist: false,
+				secondOpinion: "large",
+				runner: {
+					run: async () => {
+						calls++;
+						return {
+							ok: true,
+							text: reportJson("general"),
+							metrics: { durationMs: 1 },
+							stderr: "",
+							exitCode: 0,
+						};
+					},
+				},
+			}).run(["general"]);
+			expect(calls).toBe(1);
+		} finally {
+			staging.cleanup();
+		}
+	});
+});
+
+describe("maki — sessão interrompida", () => {
+	const files = Array.from({ length: 6 }, (_, index) => `src/alpha/f${index}.ts`);
+
+	/** Cada sessão termina `perSession` arquivos e é interrompida com o resto. */
+	async function interruptedRun(perSession: number, costCap?: CostCap, listed = files) {
+		const staging = makeWork(["alpha"]);
+		staging.work.writeBrief(
+			"alpha",
+			briefWithFiles("alpha", listed, ["Evitar any."]),
+		);
+		const requests: { prompt: string; resume?: string }[] = [];
+		let read = 0;
+		const runner: MakiProcessRunner = {
+			run: async (request) => {
+				requests.push({ prompt: request.prompt, resume: request.resume });
+				const done = files.slice(read, read + perSession);
+				read += perSession;
+				return {
+					ok: true,
+					text: JSON.stringify({
+						watchdogId: "alpha",
+						reviewedFiles: done,
+						skipped: files
+							.slice(read)
+							.map((file) => `${file} (interrompido)`),
+						findings: [
+							{
+								rule: "Evitar any",
+								severity: "attention",
+								file: files[requests.length - 1],
+								line: 1,
+								message: `achado ${requests.length}`,
+								action: "tipar",
+							},
+						],
+					}),
+					metrics: {
+						durationMs: 1,
+						costUsd: 0.05,
+						sessionId: "s-1",
+						budgetExceeded: read < files.length,
+					},
+					stderr: "",
+					exitCode: 0,
+				};
+			},
+		};
+		try {
+			const report = await new HuntRunner({
+				work: staging.work,
+				root: staging.root,
+				projectName: "Proj",
+				model: "m",
+				apiKeyEnv: "X",
+				apiKey: "x",
+				concurrency: 1,
+				timeoutMs: 1_000,
+				retries: 0,
+				checklist: "coverage",
+				secondOpinion: false,
+				costCap,
+				runner: costCap?.meter(runner) ?? runner,
+			}).run(["alpha"]);
+			const [result] = report.watchdogs;
+			if (!result) throw new Error("sem resultado");
+			return { requests, result };
+		} finally {
+			staging.cleanup();
+		}
+	}
+
+	test("continua a mesma sessão só com os arquivos que faltam e une os achados", async () => {
+		const { requests, result } = await interruptedRun(2);
+		expect(requests.map((request) => request.resume)).toEqual([
+			undefined,
+			"s-1",
+			"s-1",
+		]);
+		expect(requests[1]?.prompt).toContain("continuar de onde");
+		expect(requests[1]?.prompt).not.toContain(files[1] as string);
+		expect(requests[2]?.prompt).not.toContain(files[3] as string);
+		expect(requests[2]?.prompt).toContain(files[4] as string);
+		expect(result.coverage).toMatchObject({ reviewed: 6, skipped: 0 });
+		expect(result.findings).toBe(3);
+		expect(result.continuation).toMatchObject({
+			rounds: 2,
+			recovered: 4,
+			pending: 0,
+		});
+	});
+
+	test("brief sem arquivos próprios retoma pelo que a sessão disse que faltou", async () => {
+		const { requests, result } = await interruptedRun(3, undefined, []);
+		expect(requests).toHaveLength(2);
+		expect(requests[1]?.prompt).toContain(files[3] as string);
+		expect(result.continuation).toMatchObject({ recovered: 3, pending: 0 });
+	});
+
+	test("retomada que não avança para, sem cobrar os mesmos arquivos de novo", async () => {
+		const { requests, result } = await interruptedRun(0);
+		expect(requests).toHaveLength(2);
+		expect(result.continuation?.pending).toBe(6);
+	});
+
+	test("sem saldo não retoma, e o que faltou fica registrado", async () => {
+		const costCap = new CostCap(0.05);
+		const { requests, result } = await interruptedRun(2, costCap);
+		expect(requests).toHaveLength(1);
+		expect(result.continuation).toMatchObject({ rounds: 0, pending: 4 });
+		expect(costCap.report().skipped).toEqual(["retomada de grupo interrompido"]);
+		expect(costCapNote({ watchdogs: [result] })).toContain("4 arquivo(s)");
 	});
 });
 

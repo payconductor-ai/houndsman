@@ -55,6 +55,7 @@ import type { GitRepository } from "../services/git-repository";
 import { Verifier } from "../services/verifier";
 import type { RepoIdentity, StorageProvider } from "../storage/types";
 import { SEVERITY_ORDER, type Severity } from "../types";
+import { DISCARD_REASONS, type DiscardReason, isDiscardReason } from "../verdicts";
 
 export type FindingsCommandResult = {
 	output: string;
@@ -71,6 +72,7 @@ const VALUE_FLAGS = new Set([
 	"--variant",
 	"--limit",
 	"--comment",
+	"--reason",
 	"--by",
 	"--offset",
 	"--group",
@@ -351,8 +353,11 @@ function execute(
 			const update = updateFrom(parsed);
 			if (!hasUpdate(update)) {
 				throw new Error(
-					"Nada para atualizar (use --decision, --exec ou --comment).",
+					"Nada para atualizar (use --decision, --exec, --reason ou --comment).",
 				);
+			}
+			if (update.reason && update.decision && update.decision !== "ignore") {
+				throw new Error("--reason só vale com --decision ignore.");
 			}
 			const finding = updateOne(ctx, input, update);
 			pingStatus(ctx, loadState(ctx));
@@ -496,15 +501,29 @@ function updateFrom(parsed: ParsedArgs): FindingUpdate {
 		decision: parseDecision(parsed.values["--decision"]),
 		execState: parseExec(parsed.values["--exec"]),
 		comment: parsed.values["--comment"],
-		by: parsed.values["--by"],
+		reason: parseReason(parsed.values["--reason"]),
+		by: parsed.values["--by"] ?? defaultAuthor(),
 	};
+}
+
+/** Quem está decidindo: o agente que chamou o CLI ou a pessoa no terminal. */
+function defaultAuthor(): string {
+	return process.env.CLAUDECODE || process.env.CURSOR_AGENT ? "agente" : "cli";
+}
+
+function parseReason(value: string | undefined): DiscardReason | undefined {
+	if (value === undefined) return undefined;
+	const reason = value.trim().toLowerCase();
+	if (isDiscardReason(reason)) return reason;
+	throw new Error(`Motivo inválido: '${value}'. Use: ${DISCARD_REASONS.join(", ")}.`);
 }
 
 function hasUpdate(update: FindingUpdate): boolean {
 	return (
 		update.decision !== undefined ||
 		update.execState !== undefined ||
-		update.comment !== undefined
+		update.comment !== undefined ||
+		update.reason !== undefined
 	);
 }
 

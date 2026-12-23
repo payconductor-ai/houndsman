@@ -4,8 +4,7 @@
  * O recorte por fluxo resolve o custo, mas concentra tudo num brief só: acima
  * de alguns milhares de linhas o modelo perde profundidade e o índice "passar os
  * olhos" não cabe. Aqui os arquivos são particionados por **conectividade**
- * (fluxo do modelo de intenção → arestas de import entre arquivos alterados →
- * proximidade de caminho), cada grupo vira um brief e um relatório, e a
+ * (fluxo do modelo de intenção e imports entre arquivos alterados), cada grupo vira um brief e um relatório, e a
  * reconciliação final lê só os digests.
  *
  * Tudo é determinístico (ordem estável, sem embeddings) para que `compare`,
@@ -21,9 +20,12 @@ import {
 	GENERAL_FLOW_MAX_FILES,
 	GENERAL_MAX_CHUNKS,
 	GENERAL_SKIM_MAX_FILES,
+	HUGE_PR_LINES,
+	HUGE_PR_MAX_CHUNKS,
 } from "../defaults";
-import { churnOf, sortByRisk } from "../domain/budget";
+import { churnOf, riskOf } from "../domain/budget";
 import type { ChurnMap } from "../types";
+import { groupByAffinity, TEST_FILE } from "./chunk-affinity";
 
 /** Um grupo de revisão do `general`. */
 export type GeneralChunk = {
@@ -49,7 +51,32 @@ export type GeneralPlan = {
 	chunks: GeneralChunk[];
 	totalFiles: number;
 	changedLines: number;
+	/** `false` quando nada liga um grupo a outro: a revisão entre grupos não roda. */
+	crossing?: boolean;
+	/** PR muito grande: o patch ficou só com o código mais crítico. */
+	lean?: boolean;
 };
+
+/** Caminhos em que um defeito custa dinheiro, dado ou acesso. */
+const CRITICAL_PATH =
+	/payment|charge|withdraw|transfer|refund|balance|ledger|invoice|auth(?!or)|permission|session|token|webhook|queue|worker|job|migration|transaction|repositor/i;
+
+/** Bônus de um caminho crítico, em linhas de churn (as `priorities` do projeto somam). */
+const CRITICAL_BONUS = 200;
+
+/** Mudança que raramente esconde defeito: em PR muito grande não ocupa patch. */
+const LOW_VALUE =
+	/\.(?:mdx?|snap|lock|svg|css|scss)$|(?:^|\/)(?:locales?|i18n|translations?|__snapshots__|generated|docs)\/|(?:^|\/)[^/]*lock\.(?:json|ya?ml)$/i;
+
+function isLowValue(file: string): boolean {
+	return TEST_FILE.test(file) || LOW_VALUE.test(file);
+}
+
+/** PR acima do tamanho em que o teto de custo para de crescer junto. */
+export function isHugeChange(churn: ChurnMap | undefined): boolean {
+	const files = Object.keys(churn ?? {});
+	return files.reduce((sum, file) => sum + churnOf(file, churn), 0) > HUGE_PR_LINES;
+}
 
 /** Arestas direcionadas de import (arquivo → importados), já resolvidas. */
 export type ImportEdges = ReadonlyMap<string, ReadonlySet<string>>;
@@ -99,9 +126,8 @@ export function changedImportEdges(
 /**
  * Particiona os arquivos do `general` em grupos determinísticos.
  *
- * A ordem de preferência é: arquivos do mesmo fluxo, depois conexões por import
- * entre arquivos alterados; o que sobra vira singleton e se agrupa na ordem de
- * caminho. Grupos acima do teto (`GENERAL_MAX_CHUNKS`) viram índice do grupo com
+ * Arquivos do mesmo fluxo e ligados por import ficam juntos; quando não cabem, a
+ * separação cai na ligação mais fraca (`groupByAffinity`). Grupos acima do teto (`GENERAL_MAX_CHUNKS`) viram índice do grupo com
  * menos arquivos, para a cobertura não sumir.
  */
 export function planGeneralChunks(args: {
@@ -128,128 +154,56 @@ export function planGeneralChunks(args: {
 	if (owned.length === 0) return empty;
 	if (!shouldChunkGeneral(args.files, args.churn)) return empty;
 
-	// Union-find: cada fluxo do modelo de intenção vira uma semente de cluster.
-	const parent = new Map<string, string>(owned.map((file) => [file, file]));
-	const find = (file: string): string => {
-		let current = file;
-		const path: string[] = [];
-		while (parent.get(current) !== current) {
-			path.push(current);
-			const next = parent.get(current);
-			if (!next) break;
-			current = next;
-		}
-		for (const visited of path) parent.set(visited, current);
-		return current;
-	};
-	/** Mantém a **primeira** raiz: a semente do fluxo nunca perde o posto. */
-	const union = (root: string, other: string): void => {
-		const target = find(root);
-		const source = find(other);
-		if (target === source) return;
-		parent.set(source, target);
-	};
-
-	const seedFiles: string[] = [];
-	for (const flow of args.business?.flows ?? []) {
-		const files = (flow.files ?? [])
-			.map(normalizePath)
-			.filter((file) => parent.has(file));
-		if (files.length === 0) continue;
-		for (const file of files) union(files[0], file);
-		seedFiles.push(files[0]);
-	}
-
-	// Rank dos fluxos **depois** das uniões: fluxos que compartilham arquivo viram
-	// um cluster só e a ordem não pode depender da raiz antiga.
-	const seedRanks = new Map<string, number>();
-	for (const seed of seedFiles) {
-		const root = find(seed);
-		if (!seedRanks.has(root)) seedRanks.set(root, seedRanks.size);
-	}
-
 	const edges = changedImportEdges(args.files, args.importers);
-	const inFlowCluster = (file: string): boolean => seedRanks.has(find(file));
-	const weight = (file: string): number =>
-		churnOf(original.get(file) ?? file, args.churn);
-
-	// Arquivos fora de fluxo: entram no cluster vizinho com mais arestas; o que
-	// não tem vizinho alterado fica sozinho e depois é agrupado por caminho.
-	const orphans = owned
-		.filter((file) => !inFlowCluster(file))
-		.sort((a, b) => weight(b) - weight(a) || a.localeCompare(b));
-	for (const file of orphans) {
-		const votes = new Map<string, number>();
-		for (const neighbor of edges.get(file) ?? []) {
-			if (!inFlowCluster(neighbor)) continue;
-			const root = find(neighbor);
-			votes.set(root, (votes.get(root) ?? 0) + 1);
-		}
-		let best: { root: string; count: number } | null = null;
-		for (const [root, count] of votes) {
-			if (!best || count > best.count) best = { root, count };
-			else if (count === best.count) {
-				const rankOf = (value: string) => seedRanks.get(value) ?? Infinity;
-				if (rankOf(root) < rankOf(best.root)) best = { root, count };
-			}
-		}
-		if (best) union(best.root, file);
-	}
-
-	// Agrupa por raiz e ordena por rank de fluxo, depois pelo primeiro caminho.
-	const groups = new Map<string, string[]>();
-	for (const file of owned) {
-		const root = find(file);
-		const list = groups.get(root);
-		if (list) list.push(file);
-		else groups.set(root, [file]);
-	}
-	const byRisk = new Map(
-		sortByRisk(
-			owned.map((file) => original.get(file) ?? file),
-			args.churn,
-			args.priorities,
-		).map((file, index) => [normalizePath(file), index]),
+	const flows = (args.business?.flows ?? []).map((flow) =>
+		(flow.files ?? []).map(normalizePath).filter((file) => original.has(file)),
 	);
-	const clusterKeys = [...groups.keys()].sort((a, b) => {
-		const rankA = seedRanks.get(a) ?? Infinity;
-		const rankB = seedRanks.get(b) ?? Infinity;
-		if (rankA !== rankB) return rankA - rankB;
-		const firstA = groups.get(a)?.[0] ?? "";
-		const firstB = groups.get(b)?.[0] ?? "";
-		return firstA.localeCompare(firstB);
+	// Arquivos de fluxo primeiro, na ordem dos fluxos; o resto por risco.
+	const flowRank = new Map<string, number>();
+	for (const [rank, files] of flows.entries()) {
+		for (const file of files) if (!flowRank.has(file)) flowRank.set(file, rank);
+	}
+	// Decide sobre os arquivos deste revisor: um domínio exclusivo não encolhe o plano.
+	const wanted = changedLines > HUGE_PR_LINES;
+	const code = wanted ? owned.filter((file) => !isLowValue(file)) : owned;
+	const lean = wanted && code.length > 0;
+	const patchable = lean ? code : owned;
+	const risk = new Map(
+		owned.map((file) => [
+			file,
+			riskOf(original.get(file) ?? file, args.churn, args.priorities) +
+				(lean && CRITICAL_PATH.test(file) ? CRITICAL_BONUS : 0),
+		]),
+	);
+	const byRisk = [...patchable].sort(
+		(a, b) => (risk.get(b) ?? 0) - (risk.get(a) ?? 0) || a.localeCompare(b),
+	);
+	const rankOf = (file: string): number => flowRank.get(file) ?? flows.length;
+
+	const maxChunks = Math.max(
+		1,
+		args.maxChunks ?? (lean ? HUGE_PR_MAX_CHUNKS : GENERAL_MAX_CHUNKS),
+	);
+	const drafts = groupByAffinity({
+		files: byRisk.sort((left, right) => rankOf(left) - rankOf(right)),
+		flows,
+		importers: new Map(
+			Object.entries(args.importers ?? {}).map(([file, importers]) => [
+				normalizePath(file),
+				importers.map(normalizePath),
+			]),
+		),
+		linesOf: (file) => churnOf(original.get(file) ?? file, args.churn),
+		maxFiles: GENERAL_CHUNK_MAX_FILES,
+		maxLines: GENERAL_CHUNK_MAX_LINES,
+		maxGroups: maxChunks,
 	});
 
-	// Empacota respeitando orçamento de linhas e de arquivos por grupo.
-	type Draft = { files: string[]; lines: number };
-	const drafts: Draft[] = [];
-	let current: Draft = { files: [], lines: 0 };
-	const close = (): void => {
-		if (current.files.length > 0) drafts.push(current);
-		current = { files: [], lines: 0 };
-	};
-	for (const key of clusterKeys) {
-		const members = [...(groups.get(key) ?? [])].sort(
-			(a, b) =>
-				(byRisk.get(a) ?? Number.MAX_SAFE_INTEGER) -
-					(byRisk.get(b) ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b),
-		);
-		for (const file of members) {
-			const cost = weight(file);
-			const full =
-				current.files.length >= GENERAL_CHUNK_MAX_FILES ||
-				(current.files.length > 0 &&
-					current.lines + cost > GENERAL_CHUNK_MAX_LINES);
-			if (full) close();
-			current.files.push(file);
-			current.lines += cost;
-		}
-	}
-	close();
-
-	const maxChunks = Math.max(1, args.maxChunks ?? GENERAL_MAX_CHUNKS);
 	const kept = drafts.slice(0, maxChunks);
-	const spills = drafts.slice(maxChunks).flatMap((draft) => draft.files);
+	const spills = [
+		...drafts.slice(maxChunks).flatMap((draft) => draft.files),
+		...(lean ? owned.filter(isLowValue) : []),
+	];
 
 	const chunks: GeneralChunk[] = kept.map((draft, index) => ({
 		id: `general.${index + 1}`,
@@ -261,9 +215,23 @@ export function planGeneralChunks(args: {
 		changedLines: draft.lines,
 	}));
 
-	// Excedente: índice do grupo com menos arquivos (round-robin), até o teto.
+	// Excedente: índice do grupo a que mais se liga (o teste vai com o código que ele
+	// cobre); sem ligação, round-robin. Sempre até o teto.
+	const home = new Map(
+		chunks.flatMap((chunk) =>
+			chunk.files.map((file) => [normalizePath(file), chunk] as const),
+		),
+	);
+	const nearest = (file: string): GeneralChunk | undefined => {
+		const votes = new Map<GeneralChunk, number>();
+		for (const neighbor of edges.get(file) ?? []) {
+			const chunk = home.get(neighbor);
+			if (chunk) votes.set(chunk, (votes.get(chunk) ?? 0) + 1);
+		}
+		return [...votes].sort((a, b) => b[1] - a[1] || a[0].index - b[0].index)[0]?.[0];
+	};
 	for (const [position, file] of spills.entries()) {
-		let target = chunks[position % chunks.length];
+		let target = nearest(file) ?? chunks[position % chunks.length];
 		if (!target) break;
 		if (target.skim.length >= GENERAL_SKIM_MAX_FILES) {
 			target = [...chunks].sort(
@@ -293,10 +261,11 @@ export function planGeneralChunks(args: {
 	}
 
 	return {
-		chunked: chunks.length > 1,
+		chunked: chunks.length > 1 || lean,
 		chunks,
 		totalFiles: owned.length,
 		changedLines,
+		...(lean ? { lean } : {}),
 	};
 }
 

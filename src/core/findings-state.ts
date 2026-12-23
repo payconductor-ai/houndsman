@@ -24,6 +24,11 @@ import { systemClock } from "./services/clock";
 import { type FileReader, ProjectFiles } from "./services/project-files";
 import { isImpactClass } from "./severity";
 import { SEVERITY_ORDER, type Severity, severityRank } from "./types";
+import {
+	type DiscardReason,
+	type FindingVerification,
+	isDiscardReason,
+} from "./verdicts";
 
 export type { FileReader };
 
@@ -122,6 +127,10 @@ export type FindingState = {
 	present: boolean;
 	decision: FindingDecision;
 	comment?: string;
+	/** Motivo estruturado do descarte (só com `decision: "ignore"`). */
+	reason?: DiscardReason;
+	/** Resultado da verificação independente. */
+	verification?: FindingVerification;
 	execState: FindingExecState;
 	createdAt: string;
 	updatedAt: string;
@@ -418,6 +427,8 @@ export function buildStateFromFindings(
 			present: true,
 			decision: prev?.decision ?? "pending",
 			comment: prev?.comment,
+			reason: prev?.reason,
+			verification: finding.verification ?? prev?.verification,
 			execState: prev?.execState ?? "pending",
 			createdAt: prev?.createdAt ?? now,
 			updatedAt: now,
@@ -447,6 +458,8 @@ export function buildStateFromFindings(
 export type FindingUpdate = {
 	decision?: FindingDecision;
 	comment?: string;
+	/** Motivo do descarte; vale só enquanto a decisão for `ignore`. */
+	reason?: DiscardReason;
 	execState?: FindingExecState;
 	by?: string;
 };
@@ -464,6 +477,9 @@ export function applyFindingUpdate(
 		finding.execState = update.execState;
 	}
 	if (update.comment !== undefined) finding.comment = update.comment;
+	if (isDiscardReason(update.reason)) finding.reason = update.reason;
+	// Voltou à fila ou foi aceito: o motivo do descarte antigo deixou de valer.
+	if (finding.decision !== "ignore") finding.reason = undefined;
 	finding.updatedAt = now;
 	finding.history.push({
 		at: now,

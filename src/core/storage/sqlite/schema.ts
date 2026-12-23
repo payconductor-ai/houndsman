@@ -7,7 +7,7 @@
 
 import type { Database } from "bun:sqlite";
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS reviews (
@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS findings (
 	present INTEGER NOT NULL DEFAULT 1,
 	decision TEXT NOT NULL,
 	comment TEXT,
+	reason TEXT,
+	verification TEXT,
 	exec_state TEXT NOT NULL,
 	github TEXT,
 	created_at TEXT NOT NULL,
@@ -95,6 +97,28 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_artifacts_review ON artifacts(review_id);
+
+-- Registro permanente: sem FK para reviews de propósito (excluir a run não pode
+-- apagar o histórico).
+CREATE TABLE IF NOT EXISTS runs (
+	id TEXT PRIMARY KEY,
+	review_id TEXT NOT NULL,
+	repo_key TEXT NOT NULL,
+	branch TEXT NOT NULL,
+	pr_number INTEGER,
+	finished_at TEXT NOT NULL,
+	data TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_repo ON runs(repo_key, finished_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_review ON runs(review_id);
+
+CREATE TABLE IF NOT EXISTS run_findings (
+	run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+	key TEXT NOT NULL,
+	data TEXT NOT NULL,
+	PRIMARY KEY(run_id, key)
+);
 `;
 
 /** Aplica pragmas e cria o schema quando necessário. */
@@ -142,6 +166,9 @@ export function migrate(db: Database, path: string): void {
 				["basis", "TEXT"],
 				// v6: identidade estável da regra no finding.
 				["rule_id", "TEXT"],
+				// v7: motivo estruturado do descarte e resultado da verificação.
+				["reason", "TEXT"],
+				["verification", "TEXT"],
 			]);
 			// v5: variante A/B na identidade da review.
 			rebuildReviewsWithVariant(db);

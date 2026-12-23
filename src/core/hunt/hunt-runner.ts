@@ -11,21 +11,21 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { type BusinessSummary, parseBusinessSummary } from "../business-summary";
-import { skippedIsFragile } from "../defaults";
+import { limited } from "../concurrency";
+import { HUGE_PR_SECOND_OPINIONS, skippedIsFragile } from "../defaults";
 import type { GeneralPlan } from "../engine/general-chunks";
-import { declaredFilePath, occurrenceKey } from "../finding-identity";
-import {
-	type Finding,
-	parseWatchdogReport,
-	type WatchdogReport,
-} from "../report-builder";
+import { declaredFilePath } from "../finding-identity";
+import { parseWatchdogReport, type WatchdogReport } from "../report-builder";
 import { systemClock } from "../services/clock";
 import type { ReviewWorkArea } from "../storage/work-area";
+import type { VerificationTotals } from "../verification";
+import { type CostCap, type CostCapReport, estimateBriefUsd } from "./cost-cap";
 import { renderHuntIntentPrompt, renderIntentRetrySuffix } from "./maki-intent-prompt";
 import {
 	renderAdversarialPrompt,
 	renderBookkeepingPrompt,
 	renderChecklistSuffix,
+	renderContinuePrompt,
 	renderHuntPrompt,
 	renderResumeSuffix,
 	renderRetrySuffix,
@@ -38,7 +38,6 @@ import {
 	type MakiUsage,
 	makiTurnBudget,
 } from "./maki-runner";
-import { mapPool } from "./pool";
 import {
 	type AtResolver,
 	briefDomainFiles,
@@ -64,6 +63,18 @@ import {
 	summarizeRuleChecks,
 	withInferredRule,
 } from "./review-checks";
+
+/** Reserva da revisão entre grupos. */
+const RECONCILE_BUDGET = "revisão entre grupos";
+const RECONCILE_USD = 0.02;
+
+/** Quantas vezes uma sessão interrompida é retomada para terminar os arquivos. */
+const MAX_CONTINUATIONS = 3;
+
+/** Motivo de `skipped` que é falta de orçamento, e não decisão do revisor. */
+const INTERRUPTED_REASON =
+	/interromp|limite|or[çc]amento|budget|truncat|sem tempo|n[ãa]o (?:foi )?(?:abert|lid|analisad)/i;
+
 /** Evento de progresso (CLI loga; core não escreve saída). */
 export type HuntEvent =
 	| {
@@ -79,6 +90,14 @@ export type HuntEvent =
 			missingRules: number;
 			/** Arquivos do brief sem revisão/skipped. */
 			undeclared?: number;
+			status: "start" | "done" | "failed";
+			error?: string;
+	  }
+	| {
+			type: "continue";
+			watchdogId: string;
+			/** Arquivos que faltam. */
+			pending: number;
 			status: "start" | "done" | "failed";
 			error?: string;
 	  }
@@ -163,6 +182,15 @@ export type HuntWatchdogResult = {
 		/** `skipped` acima do teto: cobertura em profundidade desigual. */
 		skippedOverCap?: boolean;
 	};
+	/** Retomadas depois de uma interrupção pelo limite de turnos ou de custo. */
+	continuation?: {
+		rounds: number;
+		/** Arquivos concluídos nas retomadas. */
+		recovered: number;
+		/** Arquivos que continuaram sem leitura completa. */
+		pending: number;
+		costUsd: number;
+	};
 	/** Decisão sobre o modelo de intenção devolvido pelo `general`. */
 	business?: {
 		accepted: boolean;
@@ -208,6 +236,10 @@ export type HuntReport = {
 	durationMs: number;
 	watchdogs: HuntWatchdogResult[];
 	totals: HuntTotals;
+	/** Verificação independente dos achados (custo já somado em `totals`). */
+	verification?: VerificationTotals;
+	/** Teto de custo e o que ele deixou de fora. */
+	costCap?: CostCapReport;
 };
 
 /** Dependências do runner. */
@@ -225,15 +257,19 @@ export type HuntRunnerOptions = {
 	timeoutMs: number;
 	retries: number;
 	/**
-	 * Passada extra por watchdog quando o checklist de intenção não foi coberto
-	 * (default: ligada). Desligue com `hunt.checklist: false`.
+	 * Passada extra por watchdog. `"coverage"` cobra só os arquivos não declarados;
+	 * `true` (ou ausente) cobra também um veredito por fluxo e por regra; `false`
+	 * desliga as duas.
 	 */
-	checklist?: boolean;
+	checklist?: boolean | "coverage";
 	/**
 	 * Passada adversarial do `general` (5 classes: credencial/estado, capacidade,
-	 * identificador, idempotência, contrato). Default: ligada.
+	 * identificador, idempotência, contrato). `"large"` roda só nos grupos de uma
+	 * PR fatiada. Default: ligada.
 	 */
-	secondOpinion?: boolean;
+	secondOpinion?: boolean | "large";
+	/** Teto de custo da revisão: ao atingi-lo, as etapas extras não rodam. */
+	costCap?: CostCap;
 	/** Ignora o modelo de intenção já gravado e executa o pré-passe novamente. */
 	refreshIntent?: boolean;
 	runner: MakiProcessRunner;
@@ -245,7 +281,14 @@ export class HuntRunner {
 	private readonly options: HuntRunnerOptions;
 
 	constructor(options: HuntRunnerOptions) {
-		this.options = options;
+		const { runner } = options;
+		// O limite vale por sessão: quem espera saldo do teto não ocupa vaga.
+		this.options = {
+			...options,
+			runner: {
+				run: limited(options.concurrency, (request) => runner.run(request)),
+			},
+		};
 	}
 
 	async run(activeIds: readonly string[]): Promise<HuntReport> {
@@ -257,8 +300,9 @@ export class HuntRunner {
 		// Snapshot único: o `general` pode devolver outro modelo no meio da onda;
 		// os demais watchdogs precisam do mesmo contrato do brief que receberam.
 		const businessModel = this.options.work.readBusinessSummary();
-		const watchdogs = await mapPool(activeIds, this.options.concurrency, (id) =>
-			this.runWatchdog(id, businessModel),
+		this.allocateBudget(activeIds);
+		const watchdogs = await Promise.all(
+			activeIds.map((id) => this.runWatchdog(id, businessModel)),
 		);
 		const finishedAt = systemClock();
 		const effective = this.options.work.readBusinessSummary();
@@ -274,6 +318,50 @@ export class HuntRunner {
 			watchdogs,
 			totals: totalsOf(watchdogs),
 		};
+	}
+
+	/** Garante a verba de cada brief antes de qualquer sessão gastar. */
+	private allocateBudget(activeIds: readonly string[]): void {
+		const { costCap, work } = this.options;
+		if (!costCap) return;
+		const plan = work.readChunks<GeneralPlan>();
+		const sliced = plan?.chunked && activeIds.includes(GENERAL_WATCHDOG_ID);
+		if (sliced && plan.crossing !== false) {
+			costCap.setAside(RECONCILE_BUDGET, RECONCILE_USD);
+		}
+		const ids = activeIds.flatMap((id) =>
+			sliced && id === GENERAL_WATCHDOG_ID ? plan.chunks.map(({ id }) => id) : [id],
+		);
+		const estimates = new Map<string, number>();
+		for (const id of ids) {
+			try {
+				const brief = readFileSync(work.briefFile(id), "utf8");
+				estimates.set(
+					id,
+					estimateBriefUsd({
+						flow: isFlowReviewer(id),
+						files: briefDomainFiles(brief).length,
+						briefChars: brief.length,
+					}),
+				);
+			} catch {
+				// Brief ausente é reportado no próprio watchdog.
+			}
+		}
+		costCap.allocate(estimates);
+	}
+
+	/** Verba para uma etapa extra; sem teto, sempre há. */
+	private fund(
+		stage: string,
+		key: string,
+		wantUsd: number,
+		priority?: number,
+	): Promise<boolean> {
+		return (
+			this.options.costCap?.acquire({ stage, key, wantUsd, priority }) ??
+			Promise.resolve(true)
+		);
 	}
 
 	/**
@@ -412,16 +500,34 @@ export class HuntRunner {
 		if (watchdogId !== GENERAL_WATCHDOG_ID) return this.runOne(watchdogId, business);
 		const plan = this.options.work.readChunks<GeneralPlan>();
 		if (!plan?.chunked) return this.runOne(watchdogId, business);
-		const chunks = await mapPool(plan.chunks, this.options.concurrency, (chunk) =>
-			this.runOne(chunk.id, business),
+		const chunks = await Promise.all(
+			plan.chunks.map((chunk) =>
+				this.runOne(chunk.id, business, {
+					secondOpinion: !plan.lean || chunk.index <= HUGE_PR_SECOND_OPINIONS,
+				}),
+			),
 		);
-		const reconcile = await this.runOne(watchdogId, business);
+		// Os grupos já passaram pela segunda opinião; a revisão entre grupos é uma
+		// leitura só, com acesso ao código.
+		if (
+			plan.crossing === false ||
+			!(await this.fund(RECONCILE_BUDGET, RECONCILE_BUDGET, RECONCILE_USD, 0))
+		) {
+			// O finalize espera o relatório do `general`; vazio, vale o dos grupos.
+			this.options.work.writeFinding(
+				watchdogId,
+				`${JSON.stringify({ watchdogId, reviewedFiles: [], skipped: [], findings: [] }, null, 2)}\n`,
+			);
+			return mergeChunkResults(watchdogId, chunks);
+		}
+		const reconcile = await this.runOne(watchdogId, business, { reconcile: true });
 		return mergeChunkResults(watchdogId, [...chunks, reconcile]);
 	}
 
 	private async runOne(
 		watchdogId: string,
 		business: BusinessSummary | null,
+		pass: { reconcile?: boolean; secondOpinion?: boolean } = {},
 	): Promise<HuntWatchdogResult> {
 		const briefPath = this.options.work.briefFile(watchdogId);
 		let brief: string;
@@ -442,17 +548,22 @@ export class HuntRunner {
 		// Revisor de fluxo: a passada base NÃO faz bookkeeping. Ele carrega 37
 		// arquivos e um brief de ~60 KB; competir com `checks`/`rules` no mesmo JSON
 		// é o que fazia o `general` devolver 2 achados e 10/10 checks sem lastro.
-		const isGeneral = watchdogId === GENERAL_WATCHDOG_ID;
+		// Grupo do `general` (`general.N`) é revisão de fluxo como o `general` inteiro.
+		const isGeneral = isFlowReviewer(watchdogId);
+		const fullChecklist =
+			this.options.checklist === undefined || this.options.checklist === true;
 		const basePrompt = renderHuntPrompt({
 			projectName: this.options.projectName,
 			watchdogId,
 			brief,
-			bookkeeping: !isGeneral,
+			bookkeeping: !isGeneral && fullChecklist,
 		});
 		// Checklist derivado do brief: cada fluxo/invariante do modelo de intenção
 		// e cada regra numerada precisa de uma verificação declarada.
-		const expected = expectedReviewItems(brief, business, watchdogId);
-		const expectedRules = briefRules(brief);
+		const expected = fullChecklist
+			? expectedReviewItems(brief, business, watchdogId)
+			: [];
+		const expectedRules = fullChecklist ? briefRules(brief) : [];
 		const fileCount = briefDomainFiles(brief).length + briefSkimFiles(brief).length;
 		const budgetFor = (kind: MakiPassKind): number =>
 			makiTurnBudget(kind, { briefChars: brief.length, files: fileCount });
@@ -464,7 +575,10 @@ export class HuntRunner {
 		const accumulated: MakiRunMetrics = { durationMs: 0 };
 
 		const first = await this.executePass(watchdogId, basePrompt, {
-			maxTurns: budgetFor(isGeneral ? "general" : "base"),
+			maxTurns: budgetFor(
+				pass.reconcile ? "reconcile" : isGeneral ? "general" : "base",
+			),
+			costKey: pass.reconcile ? RECONCILE_BUDGET : watchdogId,
 		});
 		mergeMetrics(accumulated, first.metrics);
 		attempts += first.attempts;
@@ -479,7 +593,17 @@ export class HuntRunner {
 			return failedResult(watchdogId, first.error, attempts, accumulated);
 		}
 
-		let report = first.report;
+		const resumed = await this.finishInterrupted(
+			watchdogId,
+			brief,
+			first,
+			accumulated,
+		);
+		attempts += resumed.attempts;
+		/** Já foi cobrado até onde o saldo deu: pedir de novo custaria sem avançar. */
+		const stuck = (resumed.continuation?.pending ?? 0) > 0;
+
+		let report = resumed.report;
 		let checks = first.checks;
 		let ruleChecks = first.ruleChecks;
 		let reviewerBusiness = first.reviewerBusiness;
@@ -499,7 +623,11 @@ export class HuntRunner {
 			const turnsBefore = accumulated.numTurns ?? 0;
 			const findingsBeforeChecklist = report.findings.length;
 			let bookkeepingOk = true;
-			if (expected.length + expectedRules.length > 0) {
+			const bookkeepingKey = `checklist:${watchdogId}`;
+			if (
+				expected.length + expectedRules.length > 0 &&
+				(await this.fund("checklist", bookkeepingKey, 0.015))
+			) {
 				this.emit({
 					type: "checklist",
 					watchdogId,
@@ -516,7 +644,7 @@ export class HuntRunner {
 						items: expected,
 						ruleIds: expectedRules.map((rule) => rule.id),
 					}),
-					{ maxTurns: budgetFor("checklist") },
+					{ maxTurns: budgetFor("checklist"), costKey: bookkeepingKey },
 				);
 				mergeMetrics(accumulated, verdicts.metrics);
 				attempts += verdicts.attempts;
@@ -550,7 +678,12 @@ export class HuntRunner {
 			// Cobertura do `general`: arquivos sem declaração **ou** `skipped` acima
 			// do teto (a passada recebe a lista e decide se revisa ou justifica).
 			// Sem esta passada, o revisor entregava 16/36 e a run fechava como done.
-			if (coverage.undeclared > 0 || coverage.skippedOverCap) {
+			const costKey = `cobertura:${watchdogId}`;
+			if (
+				!stuck &&
+				(coverage.undeclared > 0 || coverage.skippedOverCap) &&
+				(await this.fund("cobrança de cobertura", costKey, 0.015))
+			) {
 				this.emit({
 					type: "checklist",
 					watchdogId,
@@ -569,9 +702,11 @@ export class HuntRunner {
 					? await this.executePass(watchdogId, suffix, {
 							resume: accumulated.sessionId,
 							maxTurns: budgetFor("checklist"),
+							costKey,
 						})
 					: await this.executePass(watchdogId, `${basePrompt}\n${suffix}`, {
 							maxTurns: budgetFor("checklist"),
+							costKey,
 						});
 				mergeMetrics(accumulated, coveragePass.metrics);
 				attempts += coveragePass.attempts;
@@ -616,9 +751,15 @@ export class HuntRunner {
 			missingRules: missingRules.length,
 			expectedItems: expected.length,
 			expectedRules: expectedRules.length,
-			coverageIssue: coverage.undeclared > 0 || coverage.skippedOverCap,
+			coverageIssue: !stuck && (coverage.undeclared > 0 || coverage.skippedOverCap),
 		});
-		if (!isGeneral && this.options.checklist !== false && materialGap) {
+		const gapKey = `checklist:${watchdogId}`;
+		if (
+			!isGeneral &&
+			this.options.checklist !== false &&
+			materialGap &&
+			(await this.fund("cobrança de cobertura", gapKey, 0.015))
+		) {
 			const costBefore = accumulated.costUsd ?? 0;
 			const turnsBefore = accumulated.numTurns ?? 0;
 			const findingsBeforeChecklist = report.findings.length;
@@ -641,9 +782,11 @@ export class HuntRunner {
 				? await this.executePass(watchdogId, suffix, {
 						resume: accumulated.sessionId,
 						maxTurns: budgetFor("checklist"),
+						costKey: gapKey,
 					})
 				: await this.executePass(watchdogId, `${basePrompt}\n${suffix}`, {
 						maxTurns: budgetFor("checklist"),
+						costKey: gapKey,
 					});
 			mergeMetrics(accumulated, second.metrics);
 			attempts += second.attempts;
@@ -692,7 +835,13 @@ export class HuntRunner {
 		}
 
 		let secondOpinion: HuntWatchdogResult["secondOpinion"];
-		if (this.options.secondOpinion !== false && isGeneral) {
+		const opinionKey = `segunda opinião:${watchdogId}`;
+		if (
+			this.wantsSecondOpinion(watchdogId) &&
+			!pass.reconcile &&
+			pass.secondOpinion !== false &&
+			(await this.fund("segunda opinião", opinionKey, 0.025, 2))
+		) {
 			const costBefore = accumulated.costUsd ?? 0;
 			const turnsBefore = accumulated.numTurns ?? 0;
 			this.emit({ type: "second-opinion", watchdogId, status: "start" });
@@ -712,7 +861,7 @@ export class HuntRunner {
 						message: finding.message,
 					})),
 				}),
-				{ maxTurns: budgetFor("adversarial") },
+				{ maxTurns: budgetFor("adversarial"), costKey: opinionKey },
 			);
 			mergeMetrics(accumulated, opinion.metrics);
 			attempts += opinion.attempts;
@@ -720,8 +869,7 @@ export class HuntRunner {
 			const numTurns = (accumulated.numTurns ?? 0) - turnsBefore;
 			if (opinion.ok) {
 				const before = report.findings.length;
-				// Só a passada adversarial corrobora: ela parte dos achados já cobertos.
-				report = mergeReport(report, opinion.report, { corroborate: true });
+				report = mergeReport(report, opinion.report);
 				checks = mergeChecks(checks, opinion.checks);
 				ruleChecks = mergeRuleChecks(ruleChecks, opinion.ruleChecks);
 				reviewerBusiness = richerBusiness(
@@ -787,6 +935,7 @@ export class HuntRunner {
 			rules: rulesCoverage.expected > 0 ? rulesCoverage : undefined,
 			checklist,
 			secondOpinion,
+			continuation: resumed.continuation,
 			coverage:
 				coverage.total > 0
 					? {
@@ -815,11 +964,92 @@ export class HuntRunner {
 		return done;
 	}
 
+	/**
+	 * Continua de onde a sessão parou. Interrompida pelo limite, ela volta com os
+	 * arquivos que faltam, enquanto houver saldo e cada rodada terminar algum.
+	 */
+	private async finishInterrupted(
+		watchdogId: string,
+		brief: string,
+		first: Extract<PassOutcome, { ok: true }>,
+		accumulated: MakiRunMetrics,
+	): Promise<{
+		report: WatchdogReport;
+		attempts: number;
+		continuation?: HuntWatchdogResult["continuation"];
+	}> {
+		let { report } = first;
+		let pending = first.metrics.budgetExceeded ? interruptedFiles(brief, report) : [];
+		if (pending.length === 0) return { report, attempts: 0 };
+		const total = pending.length;
+		const costBefore = accumulated.costUsd ?? 0;
+		let attempts = 0;
+		let rounds = 0;
+		while (pending.length > 0 && rounds < MAX_CONTINUATIONS) {
+			const costKey = `retomada:${watchdogId}`;
+			const wantUsd = 0.01 + 0.003 * pending.length;
+			if (
+				!accumulated.sessionId ||
+				!(await this.fund("retomada de grupo interrompido", costKey, wantUsd, 0))
+			) {
+				break;
+			}
+			rounds++;
+			this.emit({
+				type: "continue",
+				watchdogId,
+				pending: pending.length,
+				status: "start",
+			});
+			const pass = await this.executePass(
+				watchdogId,
+				renderContinuePrompt(watchdogId, pending),
+				{
+					resume: accumulated.sessionId,
+					maxTurns: makiTurnBudget("continue", { files: pending.length }),
+					costKey,
+				},
+			);
+			mergeMetrics(accumulated, pass.metrics);
+			attempts += pass.attempts;
+			const before = pending.length;
+			if (pass.ok) {
+				report = continueReport(report, pass.report, pending);
+				pending = interruptedFiles(brief, report);
+			}
+			this.emit({
+				type: "continue",
+				watchdogId,
+				pending: pending.length,
+				status: pass.ok ? "done" : "failed",
+				...(pass.ok ? {} : { error: pass.error }),
+			});
+			if (pending.length >= before) break;
+		}
+		return {
+			report,
+			attempts,
+			continuation: {
+				rounds,
+				recovered: total - pending.length,
+				pending: pending.length,
+				costUsd: (accumulated.costUsd ?? 0) - costBefore,
+			},
+		};
+	}
+
+	/** Revisor de fluxo que recebe a passada adversarial. */
+	private wantsSecondOpinion(watchdogId: string): boolean {
+		const mode = this.options.secondOpinion ?? true;
+		if (mode === false || !isFlowReviewer(watchdogId)) return false;
+		return mode === true || watchdogId !== GENERAL_WATCHDOG_ID;
+	}
+
 	/** Uma passada do brief, com as retentativas de saída inválida. */
 	private async executePass(
 		watchdogId: string,
 		basePrompt: string,
-		options: { resume?: string; maxTurns?: number } = {},
+		options: { resume?: string; maxTurns?: number; costKey?: string } = {},
 	): Promise<PassOutcome> {
 		let attempts = 0;
 		let lastError = "";
@@ -851,6 +1081,7 @@ export class HuntRunner {
 				apiKey: this.options.apiKey,
 				resume,
 				maxTurns,
+				costKey: options.costKey,
 				timeoutMs: this.options.timeoutMs,
 			});
 			mergeMetrics(metrics, result.metrics);
@@ -867,7 +1098,13 @@ export class HuntRunner {
 
 			if (!result.ok) {
 				lastError = result.error;
-				canResume = false;
+				// Estourou o limite sem responder: repetir do zero custaria o mesmo, mas
+				// a sessão guarda a leitura e ainda pode responder.
+				canResume =
+					result.metrics.budgetExceeded === true &&
+					!result.timedOut &&
+					metrics.sessionId !== undefined;
+				if (result.metrics.budgetExceeded && !canResume) break;
 				this.emitRetry(watchdogId, attempts, lastError);
 				continue;
 			}
@@ -1034,10 +1271,23 @@ export function mergeChunkResults(
 					numTurns: sum((item) => item.checklist?.numTurns),
 					findingsAdded: sum((item) => item.checklist?.findingsAdded),
 				};
-	const secondOpinion = results.reduce<HuntWatchdogResult["secondOpinion"]>(
-		(found, item) => item.secondOpinion ?? found,
-		undefined,
+	const opinions = results.flatMap((item) =>
+		item.secondOpinion ? [item.secondOpinion] : [],
 	);
+	const opinionError = opinions.find((item) => item.error)?.error;
+	const secondOpinion: HuntWatchdogResult["secondOpinion"] =
+		opinions.length === 0
+			? undefined
+			: {
+					status: opinions.some((item) => item.status === "failed")
+						? "failed"
+						: "done",
+					findings: sum((item) => item.secondOpinion?.findings),
+					costUsd: sum((item) => item.secondOpinion?.costUsd),
+					numTurns: sum((item) => item.secondOpinion?.numTurns),
+					...(opinionError ? { error: opinionError } : {}),
+				};
+	const continued = results.some((item) => item.continuation);
 	const business = results.reduce<HuntWatchdogResult["business"]>(
 		(found, item) => item.business ?? found,
 		undefined,
@@ -1058,6 +1308,14 @@ export function mergeChunkResults(
 		rules: sumCoverage(results.map((item) => item.rules)),
 		checklist,
 		secondOpinion,
+		continuation: continued
+			? {
+					rounds: sum((item) => item.continuation?.rounds),
+					recovered: sum((item) => item.continuation?.recovered),
+					pending: sum((item) => item.continuation?.pending),
+					costUsd: sum((item) => item.continuation?.costUsd),
+				}
+			: undefined,
 		coverage:
 			coverage.total > 0
 				? {
@@ -1103,34 +1361,66 @@ function reviewerBusinessOf(raw: unknown, headSha?: string): BusinessSummary | u
 }
 
 /** Une as duas passadas: achados por chave, cobertura declarada por união. */
-function mergeReport(
-	first: WatchdogReport,
-	second: WatchdogReport,
-	options: { corroborate?: boolean } = {},
-): WatchdogReport {
+function mergeReport(first: WatchdogReport, second: WatchdogReport): WatchdogReport {
 	const findings = mergeFindings(first.findings, second.findings);
 	return {
 		watchdogId: first.watchdogId,
 		reviewedFiles: [...new Set([...first.reviewedFiles, ...second.reviewedFiles])],
 		skipped: [...new Set([...first.skipped, ...second.skipped])],
-		findings: options.corroborate
-			? markCorroborated(findings, first.findings)
-			: findings,
+		findings,
 	};
 }
 
-/**
- * Marca como corroborado o achado que a segunda passada **confirmou** — isto é,
- * cuja chave já existia na primeira. Achado que só a passada adversarial trouxe
- * não é corroboração: é um achado novo.
- */
-function markCorroborated(findings: Finding[], first: readonly Finding[]): Finding[] {
-	if (first.length === 0) return findings;
-	const confirmed = new Set(first.map((finding) => occurrenceKey(finding)));
-	return findings.map((finding) =>
-		confirmed.has(occurrenceKey(finding))
-			? { ...finding, corroborated: true }
-			: finding,
+/** Arquivos do brief que a interrupção deixou sem análise. */
+function interruptedFiles(brief: string, report: WatchdogReport): string[] {
+	const coverage = coverageOf(brief, report);
+	const cut = coverage.skippedFiles
+		.filter((entry) => INTERRUPTED_REASON.test(reasonOf(entry)))
+		.map(declaredFilePath)
+		.filter((file): file is string => file !== null);
+	// A revisão entre grupos não tem arquivos próprios: vale o que ela disse que faltou.
+	if (coverage.total === 0) {
+		return [
+			...new Set(
+				report.skipped
+					.filter((entry) => INTERRUPTED_REASON.test(reasonOf(entry)))
+					.map(declaredFilePath)
+					.filter((file): file is string => file !== null),
+			),
+		];
+	}
+	const left = new Set([...coverage.undeclaredFiles, ...cut]);
+	// Na ordem do brief: o mais importante primeiro.
+	return [...new Set([...briefDomainFiles(brief), ...briefSkimFiles(brief)])].filter(
+		(file) => left.has(file),
+	);
+}
+
+/** Texto do `skipped` sem o caminho (que pode conter uma das palavras do motivo). */
+function reasonOf(entry: string): string {
+	return entry.replace(/\\/g, "/").replace(declaredFilePath(entry) ?? "", "");
+}
+
+/** Une a retomada: vale a declaração nova dos arquivos que foram cobrados. */
+function continueReport(
+	report: WatchdogReport,
+	next: WatchdogReport,
+	asked: readonly string[],
+): WatchdogReport {
+	const redone = new Set(asked);
+	const isRedone = (entry: string): boolean =>
+		redone.has(declaredFilePath(entry) ?? "");
+	return mergeReport(
+		{ ...report, skipped: report.skipped.filter((entry) => !isRedone(entry)) },
+		next,
+	);
+}
+
+/** `true` para o `general` e para os seus grupos (`general.1`, `general.2`…). */
+export function isFlowReviewer(watchdogId: string): boolean {
+	return (
+		watchdogId === GENERAL_WATCHDOG_ID ||
+		watchdogId.startsWith(`${GENERAL_WATCHDOG_ID}.`)
 	);
 }
 

@@ -12,6 +12,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GeneralPlan } from "../core/engine/general-chunks";
+import type { MakiProcessRunner } from "../core/hunt/maki-runner";
+import { verifyStagedFindings } from "../core/hunt/verify-run";
 import { defaultOptions, finalize, prepare, reviewContext } from "../core/orchestrator";
 import { resolveRepoIdentity } from "../core/storage/repo-identity";
 import { SQLiteStorageProvider } from "../core/storage/sqlite/sqlite-storage";
@@ -155,6 +157,143 @@ describe("general fatiado (prepare/finalize)", () => {
 			expect(
 				storage.readArtifact(record.id, `findings/${chunks[0]?.id}.json`),
 			).toBeTruthy();
+		} finally {
+			process.env.HOUNDSMAN_HOME = originalHome;
+			process.chdir(originalCwd);
+			storage?.close();
+			repo.cleanup();
+		}
+	}, 30_000);
+
+	test("verificação retira o refutado, confirma o resto e fotografa a execução", async () => {
+		const repo = makeBigRepo();
+		const originalCwd = process.cwd();
+		const originalHome = process.env.HOUNDSMAN_HOME;
+		let storage: SQLiteStorageProvider | null = null;
+		try {
+			process.env.HOUNDSMAN_HOME = join(repo.cwd, ".home");
+			process.chdir(repo.cwd);
+			storage = new SQLiteStorageProvider(join(repo.cwd, "houndsman.db"));
+			const record = storage.getOrCreateReview({
+				repo: resolveRepoIdentity(),
+				branch: "main",
+				slug: "main",
+			});
+			const opts = {
+				...defaultOptions(),
+				base: repo.base,
+				head: "HEAD",
+				noJev: true,
+			};
+			const ctx = reviewContext(storage, record);
+			await prepare(ctx, fakeHoundsmanConfig, opts);
+			const chunks = ctx.work.readChunks<GeneralPlan>()?.chunks ?? [];
+			const [first] = chunks;
+			if (!first?.files[0]) throw new Error("grupo");
+			const index = first.files[0].match(/\d+/)?.[0];
+			const found = (line: number, message: string) => ({
+				rule: "Lógica: valor errado",
+				impactClass: "outro",
+				severity: "attention",
+				file: first.files[0],
+				line,
+				message,
+				action: "Corrigir o valor.",
+				evidence: `export const value${index}_${line - 1} = ${line - 1};`,
+				scenario: "Quando o módulo é carregado.",
+				impact: "O valor exportado fica errado.",
+			});
+			for (const chunk of chunks) {
+				writeReport(ctx.work.findingFile(chunk.id), {
+					watchdogId: chunk.id,
+					reviewedFiles: [...chunk.files, ...chunk.skim],
+					skipped: [],
+					findings:
+						chunk === first
+							? [
+									found(
+										10,
+										"O valor exportado na linha dez está errado.",
+									),
+									found(
+										60,
+										"A constante sessenta diverge do contrato.",
+									),
+								]
+							: [],
+				});
+			}
+			for (const id of ["general", "alpha"]) {
+				writeReport(ctx.work.findingFile(id), {
+					watchdogId: id,
+					reviewedFiles:
+						id === "alpha" ? chunks.flatMap((chunk) => chunk.files) : [],
+					skipped: [],
+					findings: [],
+				});
+			}
+			const runner: MakiProcessRunner = {
+				run: async ({ prompt }) => ({
+					ok: true,
+					metrics: { durationMs: 1, costUsd: 0.01, numTurns: 1 },
+					text: JSON.stringify({
+						verdicts: ["v1", "v2"]
+							.filter((id) => prompt.includes(`### ${id} `))
+							.map((id) => ({
+								id,
+								verdict: id === "v1" ? "refutado" : "confirmado",
+								reason: "conferido",
+								trigger: {
+									at: `${first.files[0]}:60`,
+									quote: `export const value${index}_59 =`,
+									values: "módulo carregado",
+								},
+								proof: [
+									{
+										at: `${first.files[0]}:${id === "v1" ? 10 : 60}`,
+										quote: `export const value${index}_${id === "v1" ? 9 : 59} =`,
+									},
+								],
+							})),
+					}),
+				}),
+			} as MakiProcessRunner;
+			const verification = await verifyStagedFindings(ctx, fakeHoundsmanConfig, {
+				base: repo.base,
+				head: "HEAD",
+				runner,
+				model: "m",
+				apiKeyEnv: "X",
+				apiKey: "x",
+				concurrency: 2,
+				timeoutMs: 1000,
+				retries: 0,
+			});
+			expect(verification?.totals.findings).toBe(2);
+
+			finalize(
+				reviewContext(storage, storage.getReview(record.id) ?? record),
+				fakeHoundsmanConfig,
+				opts,
+			);
+			const state = Object.values(storage.readFindings(record.id)?.findings ?? {});
+			expect(state.map((item) => [item.line, item.verification?.verdict])).toEqual([
+				[60, "confirmado"],
+			]);
+			expect(
+				storage.readArtifact(record.id, "review-resume.md")?.content,
+			).toContain("Retirados pelo verificador (1)");
+			expect(storage.readArtifact(record.id, "verification.json")).toBeTruthy();
+			expect(storage.listRuns()).toHaveLength(1);
+			expect(
+				storage
+					.listRunFindings()
+					.map((item) => [item.stage, item.removedReason])
+					.sort(),
+			).toEqual([
+				["removed", "verificador:refutado"],
+				["triage", undefined],
+			]);
 		} finally {
 			process.env.HOUNDSMAN_HOME = originalHome;
 			process.chdir(originalCwd);

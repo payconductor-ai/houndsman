@@ -285,7 +285,12 @@ describe("cli smoke — imports dinâmicos", () => {
 			expect(parsed.findings.attention).toBe(1);
 			// Sem worktree gravado, a árvore é o clone atual.
 			expect(parsed.worktreePath).toBeNull();
-			expect(parsed.queue).toEqual({ execute: 0, pending: 1, inProgress: 0 });
+			expect(parsed.queue).toEqual({
+				execute: 0,
+				pending: 1,
+				disputed: 0,
+				inProgress: 0,
+			});
 
 			const ping = runCli(project.cwd, [
 				"status",

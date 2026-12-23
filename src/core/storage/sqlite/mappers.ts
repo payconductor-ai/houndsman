@@ -14,6 +14,7 @@ import type {
 	GitHubLink,
 } from "../../findings-state";
 import type { Severity } from "../../types";
+import { type FindingVerification, isDiscardReason } from "../../verdicts";
 import type { ArtifactKind, ArtifactRecord, ReviewRecord } from "../types";
 
 export type ReviewRow = {
@@ -62,6 +63,8 @@ export type FindingRow = {
 	present: number;
 	decision: string;
 	comment: string | null;
+	reason: string | null;
+	verification: string | null;
 	exec_state: string;
 	github: string | null;
 	created_at: string;
@@ -147,6 +150,8 @@ export function findingFromRow(row: FindingRow, history: HistoryRow[]): FindingS
 		present: row.present === 1,
 		decision: row.decision as FindingDecision,
 		comment: row.comment ?? undefined,
+		reason: isDiscardReason(row.reason) ? row.reason : undefined,
+		verification: parseJson<FindingVerification>(row.verification),
 		execState: row.exec_state as FindingExecState,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,

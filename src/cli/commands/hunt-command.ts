@@ -7,10 +7,15 @@
  */
 
 import { existsSync } from "node:fs";
+import { preparationCostUsd, priceOf } from "../../core/ai/pricing";
 import { runContextCommand } from "../../core/commands/context";
 import { parseReviewArgs } from "../../core/commands/review";
 import type { HoundsmanConfig } from "../../core/config";
+import { churnOf } from "../../core/domain/budget";
+import type { ReviewContext } from "../../core/engine/review-context";
 import { resolveReviewWorkspace } from "../../core/engine/review-workspace";
+import { CostCap, costLimitFor } from "../../core/hunt/cost-cap";
+import type { VerifyEvent } from "../../core/hunt/finding-verifier";
 import { type HuntEvent, HuntRunner } from "../../core/hunt/hunt-runner";
 import {
 	installMaki,
@@ -26,10 +31,12 @@ import {
 	resolveMakiModel,
 } from "../../core/hunt/maki-model";
 import { SpawnMakiRunner } from "../../core/hunt/maki-runner";
+import { verifyStagedFindings } from "../../core/hunt/verify-run";
 import { formatDuration, type LoggerLike, ProgressBoard } from "../../core/logging";
 import { displayPath } from "../../core/paths";
 import { ProjectConfig } from "../../core/project-config";
 import { touchRunStatus } from "../../core/run-status";
+import type { ChurnMap } from "../../core/types";
 import { ArgParser } from "../arg-parser";
 import { HUNT_HELP } from "../help";
 import { prepareProgress, stepDone } from "../progress";
@@ -54,6 +61,8 @@ export class HuntCommand implements Command {
 				return this.install(rest, context);
 			case "uninstall":
 				return this.uninstall(context);
+			case "verify":
+				return this.verify(rest, context);
 			case "doctor":
 				return this.doctor(context);
 			default:
@@ -140,7 +149,7 @@ export class HuntCommand implements Command {
 		});
 		stepDone(context.logger, "Storage pronto", engineStarted);
 		try {
-			if (options.pr !== undefined && !parser.has("--no-context")) {
+			if (!parser.has("--no-context")) {
 				context.logger.step("Coletando o contexto da PR via gh…");
 				try {
 					const collected = runContextCommand(
@@ -157,7 +166,7 @@ export class HuntCommand implements Command {
 					context.logger.bullet(
 						collected.context.available
 							? "Contexto da PR coletado via gh."
-							: `Contexto da PR indisponível (${collected.context.reason}).`,
+							: `Contexto da PR indisponível (${collected.context.reason}): a revisão não saberá o que o autor deixou para depois.`,
 					);
 				} catch (error) {
 					context.logger.warn(
@@ -182,6 +191,7 @@ export class HuntCommand implements Command {
 			}
 			if (prepared.activeIds.length === 0) return 0;
 
+			session.context.work.clearVerification();
 			const concurrency =
 				positiveInt(parser.value("--hunt-concurrency")) ??
 				project.huntConcurrency;
@@ -205,6 +215,19 @@ export class HuntCommand implements Command {
 			);
 			const board = new ProgressBoard({ logger: context.logger });
 			board.start(runs);
+			const verifies = project.huntVerify && !parser.has("--no-verify");
+			const costCap = costCapFor(session.context, project, parser);
+			if (verifies) costCap.reserveVerification();
+			const { limitUsd, preparationUsd } = costCap.report();
+			if (limitUsd !== undefined) {
+				context.logger.info(
+					`Teto de custo desta revisão: $${limitUsd.toFixed(2)} ` +
+						`(preparação: ${preparationUsd === undefined ? "preço do modelo desconhecido" : `$${preparationUsd.toFixed(4)}`}).`,
+				);
+			}
+			const maki = costCap.meter(
+				new SpawnMakiRunner(binary.path, priceOf(model.spec, project.ai.prices)),
+			);
 			const runner = new HuntRunner({
 				work: session.context.work,
 				root: session.context.root,
@@ -215,12 +238,15 @@ export class HuntCommand implements Command {
 				concurrency,
 				timeoutMs,
 				retries,
-				checklist: parser.has("--no-checklist") ? false : project.huntChecklist,
+				checklist: parser.has("--no-checklist")
+					? false
+					: parser.has("--checklist") || project.huntChecklist,
 				secondOpinion: parser.has("--no-second-opinion")
 					? false
-					: project.huntSecondOpinion,
+					: parser.has("--second-opinion") || project.huntSecondOpinion,
+				costCap,
 				refreshIntent: options.refreshIntent,
-				runner: new SpawnMakiRunner(binary.path),
+				runner: maki,
 				onEvent: (event) => this.logEvent(board, event, context.logger),
 			});
 			// Runs longas não podem parecer “timeout” na UI: a skill pinga antes de
@@ -239,6 +265,7 @@ export class HuntCommand implements Command {
 				clearInterval(heartbeat);
 				board.stop();
 			}
+			report.costCap = costCap.report();
 			engine.storage.writeArtifact(session.context.review.id, {
 				name: "hunt-report.json",
 				kind: "hunt",
@@ -358,6 +385,68 @@ export class HuntCommand implements Command {
 				);
 			}
 
+			if (verifies) {
+				context.logger.step("Verificando os achados em sessões independentes…");
+				const pulse = setInterval(() => {
+					try {
+						touchRunStatus(engine.storage, session.context.review.id);
+					} catch {
+						// Heartbeat é diagnóstico: nunca derruba a revisão.
+					}
+				}, 120_000);
+				try {
+					const verification = await verifyStagedFindings(
+						session.context,
+						engine.config,
+						{
+							base: workspace.base,
+							head: workspace.head,
+							model: model.spec,
+							apiKeyEnv: model.apiKeyEnv,
+							apiKey: model.apiKey,
+							concurrency,
+							timeoutMs,
+							retries,
+							memory: project.huntMemory && !parser.has("--no-memory"),
+							runner: maki,
+							costCap,
+							onEvent: (event) => logVerifyEvent(event, context.logger),
+						},
+					);
+					if (verification) {
+						report.verification = verification.totals;
+						report.costCap = costCap.report();
+						report.totals.costUsd += verification.totals.costUsd;
+						report.durationMs += verification.totals.durationMs;
+						engine.storage.writeArtifact(session.context.review.id, {
+							name: "hunt-report.json",
+							kind: "hunt",
+							content: `${JSON.stringify(report, null, 2)}\n`,
+						});
+						context.logger.step(
+							`Verificação: ${verification.totals.findings} achado(s), ` +
+								`$${verification.totals.costUsd.toFixed(4)}, ` +
+								`${Math.round(verification.totals.durationMs / 1000)}s.`,
+						);
+					}
+				} catch (error) {
+					// Sem verificação a triagem recebe tudo: pior do que filtrar, melhor
+					// do que perder a revisão.
+					context.logger.warn(
+						`Verificação não executada: ${messageOf(error)} Todos os achados seguem para a triagem.`,
+					);
+				} finally {
+					clearInterval(pulse);
+				}
+			}
+
+			const cost = costCap.report();
+			context.logger.step(
+				`Custo: preparação ${cost.preparationUsd === undefined ? "sem dado" : `$${cost.preparationUsd.toFixed(4)}`} · ` +
+					`busca $${cost.searchUsd.toFixed(4)} · verificação $${cost.verificationUsd.toFixed(4)} · ` +
+					`total $${cost.spentUsd.toFixed(4)}` +
+					`${cost.limitUsd === undefined ? "" : ` de $${cost.limitUsd.toFixed(2)}`}.`,
+			);
 			context.logger.step("Consolidando os findings dos watchdogs…");
 			const finalized = session.finalize();
 			for (const message of finalized.messages) {
@@ -369,6 +458,59 @@ export class HuntCommand implements Command {
 			return options.failOnBlocking && finalized.blockers > 0 ? 1 : 0;
 		} finally {
 			engine.close();
+		}
+	}
+
+	/** Verifica os achados já gravados no staging (caminho da skill). */
+	private async verify(args: string[], context: CliContext): Promise<number> {
+		const parser = ArgParser.from(args);
+		try {
+			const options = parseReviewArgs(args);
+			const config = await context.config();
+			const project = new ProjectConfig(config);
+			const model = requireMakiModel(project, parser.value("--hunt-model"));
+			const binary = requireMakiBinary(config.hunt?.binaryPath);
+			const engine = await context.engine();
+			try {
+				// `finalize` só localiza a revisão existente; nada é consolidado aqui.
+				const session = engine.session({ ...options, finalize: true });
+				const { review } = session.context;
+				const costCap = costCapFor(session.context, project, parser);
+				const file = await verifyStagedFindings(session.context, engine.config, {
+					base: review.base ?? session.options.base,
+					head: review.head ?? session.options.head,
+					model: model.spec,
+					apiKeyEnv: model.apiKeyEnv,
+					apiKey: model.apiKey,
+					concurrency:
+						positiveInt(parser.value("--hunt-concurrency")) ??
+						project.huntConcurrency,
+					timeoutMs:
+						positiveInt(parser.value("--hunt-timeout")) ??
+						project.huntTimeoutMs,
+					retries: parser.has("--no-retry") ? 0 : project.huntRetries,
+					memory: project.huntMemory && !parser.has("--no-memory"),
+					runner: costCap.meter(
+						new SpawnMakiRunner(
+							binary.path,
+							priceOf(model.spec, project.ai.prices),
+						),
+					),
+					costCap,
+					onEvent: (event) => logVerifyEvent(event, context.logger),
+				});
+				context.logger.success(
+					file
+						? `${file.totals.findings} achado(s) verificados ($${file.totals.costUsd.toFixed(4)}). Rode \`houndsman --finalize\`.`
+						: "Nenhum achado no staging para verificar.",
+				);
+				return 0;
+			} finally {
+				engine.close();
+			}
+		} catch (error) {
+			context.err(messageOf(error));
+			return 1;
 		}
 	}
 
@@ -461,8 +603,9 @@ export class HuntCommand implements Command {
 				`concorrência ${project.huntConcurrency} · ` +
 				`timeout ${Math.round(project.huntTimeoutMs / 1000)}s · ` +
 				`retries ${project.huntRetries} · ` +
-				`checklist ${project.huntChecklist ? "on" : "off"} · ` +
-				`segunda opinião ${project.huntSecondOpinion ? "on" : "off"}.`,
+				`checklist ${checklistLabel(project.huntChecklist)} · ` +
+				`segunda opinião ${project.huntSecondOpinion ? "on" : "off"} · ` +
+				`verificação ${project.huntVerify ? "on" : "off"}.`,
 		);
 		return 0;
 	}
@@ -491,11 +634,28 @@ export class HuntCommand implements Command {
 			case "checklist":
 				if (event.status === "start") {
 					logger.step(
-						`${event.watchdogId}: ${event.missing} item(s) e ${event.missingRules} regra(s) sem verificação — passada de checklist…`,
+						event.missing + event.missingRules === 0
+							? `${event.watchdogId}: há arquivo não declarado como revisado — cobrando a cobertura…`
+							: `${event.watchdogId}: ${event.missing} item(s) e ${event.missingRules} regra(s) sem verificação — passada de checklist…`,
 					);
 				} else if (event.status === "failed") {
 					logger.warn(
 						`${event.watchdogId}: checklist falhou (${event.error ?? "erro"}); relatório da primeira passada mantido.`,
+					);
+				}
+				return;
+			case "continue":
+				if (event.status === "start") {
+					logger.step(
+						`${event.watchdogId}: interrompido pelo limite, continuando de onde parou (${event.pending} arquivo(s) faltando)…`,
+					);
+				} else if (event.status === "failed") {
+					logger.warn(
+						`${event.watchdogId}: a retomada falhou (${event.error ?? "erro"}).`,
+					);
+				} else {
+					logger.info(
+						`${event.watchdogId}: retomada concluída, ${event.pending} arquivo(s) faltando.`,
 					);
 				}
 				return;
@@ -545,9 +705,57 @@ export class HuntCommand implements Command {
 	}
 }
 
+/**
+ * Teto da revisão, já com o gasto da preparação. `--max-cost` vale como foi pedido;
+ * sem ele, o teto acompanha as linhas alteradas até o máximo do projeto.
+ */
+function costCapFor(
+	{ storage, review }: Pick<ReviewContext, "storage" | "review">,
+	project: ProjectConfig,
+	parser: ArgParser,
+): CostCap {
+	const read = (name: string): unknown => {
+		try {
+			return JSON.parse(storage.readArtifact(review.id, name)?.content ?? "null");
+		} catch {
+			return null;
+		}
+	};
+	const churn = (read("classification.json") as { churn?: ChurnMap } | null)?.churn;
+	const lines = churn
+		? Object.keys(churn).reduce((sum, file) => sum + churnOf(file, churn), 0)
+		: undefined;
+	return new CostCap(
+		nonNegative(parser.value("--max-cost")) ??
+			costLimitFor(lines, project.huntMaxCostUsd),
+		{ preparationUsd: preparationCostUsd(read("ai-usage.json"), project.ai.prices) },
+	);
+}
+
 /** Últimas mensagens do prepare são instruções para o harness externo. */
 const SKILL_NEXT_STEPS =
 	/^\s*(Próximo passo: despachar os sub-agentes|Quando os findings estiverem gravados)/;
+
+/** Rótulo do modo de checklist. */
+function checklistLabel(mode: boolean | "coverage"): string {
+	if (mode === "coverage") return "só cobertura";
+	return mode ? "completo" : "off";
+}
+
+/** Progresso da verificação. */
+function logVerifyEvent(event: VerifyEvent, logger: LoggerLike): void {
+	if (event.type === "grouped") {
+		logger.info(
+			`${event.findings} achado(s) em ${event.groups} grupo(s) de causa raiz.`,
+		);
+	} else if (event.status === "failed") {
+		logger.warn(
+			`Grupo ${event.index}/${event.total} sem veredito (${event.error ?? "erro"}): achados mantidos.`,
+		);
+	} else {
+		logger.info(`Grupo ${event.index}/${event.total} verificado.`);
+	}
+}
 
 /** Mensagem de erro legível. */
 function messageOf(error: unknown): string {
@@ -555,6 +763,12 @@ function messageOf(error: unknown): string {
 }
 
 /** Inteiro positivo da flag, ou `undefined`. */
+function nonNegative(value: string | undefined): number | undefined {
+	if (!value) return undefined;
+	const parsed = Number.parseFloat(value);
+	return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
 function positiveInt(value: string | undefined): number | undefined {
 	if (!value) return undefined;
 	const parsed = Number.parseInt(value, 10);

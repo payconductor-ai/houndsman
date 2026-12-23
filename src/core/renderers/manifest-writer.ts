@@ -20,6 +20,8 @@ import { aiPlanHashOf, buildRunMetadata, type RunMetadata } from "../run-metadat
 import { systemClock } from "../services/clock";
 import type { ReviewRecord, StorageProvider } from "../storage/types";
 import type { ReviewWorkArea } from "../storage/work-area";
+import type { Severity } from "../types";
+import type { VerificationTotals } from "../verification";
 
 /** Opções do manifesto (subset do `ReviewOptions`). */
 export type ManifestOptions = {
@@ -66,6 +68,9 @@ export type ManifestDropped = {
 	line?: number;
 	reason: string;
 	detail?: string;
+	/** Texto e severidade do achado retirado pelo verificador. */
+	message?: string;
+	severity?: Severity;
 	/** Achado que absorveu este item (dedupe): `regra (arquivo)`. */
 	mergedInto?: string;
 };
@@ -92,6 +97,8 @@ export type ManifestIngest = {
 	/** Descartes (adjudicação/ingestão) com motivo. */
 	dropped?: ManifestDropped[];
 	/** Colapsos do dedupe (com o detalhe de cada fusão). */
+	/** Resumo da verificação independente (ausente = etapa não rodou). */
+	verification?: VerificationTotals;
 	dedupe?: {
 		collapsedByRule: number;
 		collapsedByAnchor: number;

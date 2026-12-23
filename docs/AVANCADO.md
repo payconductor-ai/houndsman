@@ -135,11 +135,15 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
   para `skipped` (`budget`) quando nem o índice cabe — o watchdog declara cada arquivo do
   índice como olhado ou pulado.
 - **`general` fatiado em grupos.** Acima de ~1.200 linhas alteradas (ou 215 arquivos) o
-  prepare particiona o `general` por **conectividade** (`core/engine/general-chunks.ts`):
-  arquivos do mesmo fluxo, depois componentes ligados por import, depois proximidade de
-  caminho. Cada grupo (teto de 6) tem seu brief/relatório (`general.1`, `general.2`…, até 20
-  arquivos/700 linhas de patch) e uma **reconciliação** final lê os relatórios dos grupos para
-  achar o que só aparece entre eles. A partição é determinística (comparações A/B e `golden`
+  prepare particiona o `general` por **afinidade** (`core/engine/chunk-affinity.ts`): o grupo
+  nasce do arquivo mais importante e puxa quem mais se liga a ele, por fluxo em comum e por
+  import (módulo que todos importam pesa menos). O que não cabe é separado na ligação mais
+  fraca, o código entra antes dos testes e grupos pequenos se juntam. Os imports dependem de
+  `ast.aliases` quando o projeto usa atalhos. Cada grupo (teto de 6) tem seu brief/relatório (`general.1`, `general.2`…, até 20
+  arquivos/700 linhas de patch), com as funções alteradas inteiras e quem as chama. Uma
+  **reconciliação** final recebe os fluxos que atravessam grupos, com o código dos dois lados.
+  Ela tem limite próprio (12 leituras, 10 buscas) e não roda quando os imports
+  conhecidos não ligam um grupo a outro (sem nenhum import resolvido, ela roda por garantia). A partição é determinística (comparações A/B e `golden`
   seguem válidas) e o excedente vira índice do grupo mais próximo.
 - **Prioridade por caminho (config-driven).** Cada regra tem `bonus` (promove; em linhas de churn
   equivalentes) e/ou `maxRiskFromChurn` (teto do churn considerado). O risco é
@@ -172,7 +176,15 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
   do `general` ∥ resumo técnico ∥ planos de brief. `ai.concurrency` default **4**.
 - **Harness em uma onda.** `hunt.concurrency` default **8** — domínios + `general` rodam
   juntos; `--hunt-concurrency` ajusta se o provider limitar a taxa.
-- **Checklist de intenção e regras no harness.** Cada fluxo/invariante do brief vira item de
+- **Verificação independente.** Entre a busca e o `finalize`, sessões novas tentam derrubar cada
+  achado com citação conferida no código (`hunt.verify`, ligado por padrão; `--no-verify`
+  desliga). Sem prova válida o achado fica. `confirmado` exige o chamador e os valores que causam
+  o problema; se as duas sessões discordam, o achado vai para a lista "Sem acordo". Os retirados aparecem no resumo com motivo e prova,
+  e o custo entra no `verification.json`. Descartes anteriores do repositório servem de pista
+  (`hunt.memory`).
+- **Checklist de intenção e regras no harness.** O padrão é `hunt.checklist: "coverage"`: só cobra
+  arquivos não declarados. O modo completo (`--checklist` ou `hunt.checklist: true`) funciona
+  assim: cada fluxo/invariante do brief vira item de
   `checks` e cada **regra numerada** vira item de `rules` (`{ id, verdict }`); a segunda
   passada só dispara quando a lacuna é **material** (`isMaterialGap`: cobertura sempre conta;
   itens de intenção e regras são avaliados separadamente e exigem ≥2 faltantes na categoria ou
@@ -189,10 +201,33 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
   turnos e achados adicionados (`checklist.{costUsd,numTurns,findingsAdded}`,
   `secondOpinion.{costUsd,numTurns,findings}`). O bookkeeping do `general` só roda quando há
   itens/regras esperados ou problema de cobertura; a passada adversarial continua separada.
+- **Teto de custo por revisão.** Proporcional à PR: US$ 0,25 + US$ 0,20 a cada mil linhas
+  alteradas, até o máximo de `hunt.maxCostUsd` (padrão **US$ 0,60**; `0` desliga).
+  `--max-cost <usd>` vale exatamente como informado. A conta inclui a **preparação** (tokens do
+  `ai-usage.json` × preço do modelo; modelo desconhecido precisa de `ai.prices`). O teto é
+  dividido antes de gastar: 28% ficam guardados para a verificação, uma parte para a revisão
+  entre grupos e o resto é repartido entre os briefs. Cada sessão tem uma verba e é interrompida
+  ao chegar perto dela; a sobra paga a retomada, a cobrança de cobertura e a segunda opinião,
+  nessa prioridade. Achado que perdeu a segunda sessão de verificação fica na triagem. O resumo
+  avisa o que não rodou e o `hunt-report.json` registra em `costCap` o gasto por etapa.
+- **Limite de turnos e de verba aplicado pelo houndsman.** O maki aceita `--max-turns`, mas não o
+  respeita. O harness acompanha turnos e custo, interrompe a sessão no limite e pede a conclusão
+  com o que já foi lido (`core/hunt/turn-guard.ts`). Se faltou arquivo, ele **continua a mesma
+  sessão** só com os que faltam (até 3 vezes, enquanto houver saldo e avanço); o resultado fica em
+  `continuation`. O que sobrar aparece no resumo.
+- **PR muito grande (mais de 3.000 linhas).** O teto não cresce mais, então o plano encolhe: até 5
+  grupos com patch, começando pelos fluxos e pelo código crítico (`priorities` do projeto e
+  caminhos de dinheiro, acesso, fila e persistência). Testes, docs, traduções e gerados ficam no
+  índice do grupo que cobrem, cada domínio lê até 20 arquivos e a segunda opinião roda só nos 2
+  primeiros grupos.
+- **Custo x linhas alteradas.** `houndsman stats` e o dashboard mostram o custo por mil linhas de
+  cada PR e a variação contra as PRs anteriores **do mesmo tamanho** (PR pequena sempre custa mais
+  por linha, porque toda revisão tem custo fixo). Reexecuções e variantes não contam de novo.
 - **Segunda opinião do `general`.** Uma passada adversarial (credencial/estado compartilhado,
   capacidade anunciada, identificador persistido, idempotência/transição, contrato entre
-  lados) em sessão nova com os achados já cobertos. Desligue com
-  `--no-second-opinion`/`hunt.secondOpinion: false`.
+  lados) em sessão nova com os achados já cobertos. Por padrão (`"large"`) só roda quando o
+  `general` é fatiado; `--second-opinion`/`hunt.secondOpinion: true` roda sempre e
+  `--no-second-opinion`/`false` desliga.
 - **Saída do maki e retries.** O `result` do maki concatena o texto de **todos** os turnos;
   o parser extrai o **último** JSON válido (fence ou objeto balanceado). Se a saída ainda
   não for parseável, o retry retoma a sessão (`--resume`) com o schema e não repete a
@@ -439,7 +474,7 @@ Flags do prepare/finalize: `--base <branch>` (default `main`) · `--head <ref>` 
 
 Globais: `--json` · `--version` · `--help`.
 `hunt`: `--allow-partial` · `--no-context` · `--hunt-model` · `--hunt-concurrency` ·
-`--hunt-timeout` · `--no-checklist` · `--no-second-opinion` · `--refresh-intent` ·
+`--hunt-timeout` · `--no-verify` · `--no-memory` · `--checklist` · `--no-checklist` · `--second-opinion` · `--no-second-opinion` · `--max-cost <usd>` · `--refresh-intent` ·
 `--refresh-ai-plans`.
 `server`: `--editor <auto|vscode|jetbrains|none>`.
 
@@ -447,6 +482,26 @@ Globais: `--json` · `--version` · `--help`.
 > nem reescreve os artefatos da run.
 
 ---
+
+## Métricas (`stats` e aba Métricas)
+
+`houndsman stats` e a aba **Métricas** do `houndsman server` leem um registro permanente, com uma
+foto por execução finalizada. Excluir uma run não apaga o histórico.
+
+- **Cada PR conta uma vez:** vale a última execução da revisão principal. Revisar de novo ou
+  repetir o `finalize` do mesmo commit não soma.
+- **Variantes ficam fora dos totais** e aparecem numa comparação própria. PR que só tem variantes
+  usa a mais recente e recebe um aviso.
+- **Aceitação** = aceitos ÷ (aceitos + ignorados). Pendentes ficam fora da conta e amostras
+  pequenas são sinalizadas.
+- **Dado ausente não vira zero:** custo e duração mostram em quantas PRs são conhecidos.
+- Revisões antigas entram sozinhas na primeira leitura. `--link-prs` consulta o `gh` para
+  descobrir o número das PRs que ficaram sem.
+
+Ao ignorar um achado, informe o motivo na UI ou com
+`findings set <id> --decision ignore --reason <motivo>`: `refutado`, `sem-impacto`, `planejado`,
+`pre-existente`, `intencional`, `duplicado` ou `outro`. Ele alimenta as métricas e a memória de
+descartes.
 
 ## Escrevendo boas regras
 

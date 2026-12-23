@@ -13,6 +13,7 @@ import {
 	renderFactsSection,
 } from "./business-summary";
 import { formatRanges, formatSymbols } from "./changed-scope";
+import type { FlowContext } from "./flow-context";
 import {
 	type Rule,
 	SEVERITY_EMOJI,
@@ -51,7 +52,7 @@ export const PROCEDURE: readonly string[] = [
  * contrato). O tamanho do domínio define quantas leituras o brief concede.
  */
 const EXPLORATION_BUDGET = {
-	general: { reads: 10, searches: 12, maxReads: 24, filesPerRead: 2 },
+	general: { reads: 24, searches: 24, maxReads: 40, filesPerRead: 1 },
 	domain: { reads: 6, searches: 6, maxReads: 14, filesPerRead: 2 },
 } as const;
 
@@ -75,19 +76,19 @@ function explorationSection(args: WatchdogRenderArgs): string[] {
 		"",
 		`> O diff já está no brief. Limite **neste brief**: ${reads} leitura(s) de arquivo`,
 		`> e ${budget.searches} busca(s) (grep).`,
-		"> Abra arquivo só para chamador/contexto de um símbolo citado nos trechos.",
-		"> Se a prova não estiver no brief nem nesse orçamento, **não é achado** —",
-		"> registre a dúvida no campo `action` do finding mais próximo ou descarte.",
+		"> Use-o para seguir chamadores, chamados e proteções dos símbolos alterados.",
+		"> Sem prova depois disso, **não é achado**: descarte a suspeita.",
 		"",
 	];
 }
 
 /** Limites do contexto injetado em cada brief (o resumo final é maior). */
 const BRIEF_CONTEXT_LIMITS = {
-	objective: 200,
-	motivation: 240,
-	changeSummaryItem: 160,
-	changeSummaryItems: 4,
+	objective: 400,
+	motivation: 480,
+	changeSummaryItem: 240,
+	changeSummaryItems: 6,
+	declaredItem: 280,
 } as const;
 
 /** Bloco de contexto da PR, injetado no brief de cada watchdog. */
@@ -112,6 +113,25 @@ export function renderBriefContext(context: WatchdogRenderContext): string[] {
 		for (const item of changeSummary) {
 			lines.push(`- ${shorten(item, BRIEF_CONTEXT_LIMITS.changeSummaryItem)}`);
 		}
+	}
+	const declared: [string, string[] | undefined][] = [
+		["Fica para depois (ainda sem uso nesta PR)", context.planned],
+		["Riscos que o autor já conhece", context.risks],
+		["Limites e decisões do autor", context.limits],
+	];
+	for (const [title, items] of declared) {
+		if (!items || items.length === 0) continue;
+		lines.push("", `**${title}:**`, "");
+		for (const item of items) {
+			lines.push(`- ${shorten(item, BRIEF_CONTEXT_LIMITS.declaredItem)}`);
+		}
+	}
+	if (declared.some(([, items]) => items && items.length > 0)) {
+		lines.push(
+			"",
+			"> Só é achado o que falha **com o código desta PR**, e não o que depende de uma etapa",
+			"> futura. A declaração do autor não encobre um problema que já acontece hoje.",
+		);
 	}
 	lines.push("");
 	return lines;
@@ -284,15 +304,15 @@ function chunkSection(chunk: WatchdogChunkInfo): string[] {
 	const lines: string[] = [
 		`## Grupo ${chunk.index} de ${chunk.total} (\`${chunk.id}\`)`,
 		"",
-		"> Você revisa **só** os arquivos deste grupo. Achados de outros grupos pertencem",
-		"> a eles: não os investigue nem os repita. A reconciliação final lê os digests e",
-		"> liga os grupos (contrato/estado atravessando grupos).",
+		"> Seus achados devem estar ancorados nos arquivos deste grupo. Para **provar ou",
+		"> descartar** uma suspeita, leia qualquer arquivo do repositório, inclusive de outro",
+		"> grupo: a proteção costuma estar no chamador.",
 		"",
 	];
 	if (chunk.boundary && chunk.boundary.length > 0) {
 		lines.push(
-			"**Contexto de fronteira (read-only):** outros grupos importam ou são importados",
-			"por estes arquivos. Use só para entender o contrato; achado neles é do grupo dono.",
+			"**Fronteira:** arquivos de outros grupos ligados a estes por import. Siga o fluxo",
+			"até eles; achado que nasce neles é do grupo dono.",
 			"",
 			...chunk.boundary.map(codeItem),
 			"",
@@ -494,6 +514,47 @@ function snippetsSection(args: WatchdogRenderArgs): string[] {
 	return lines;
 }
 
+/** Funções alteradas inteiras e quem as chama (revisor de fluxo). */
+function flowSection(flow: FlowContext | undefined): string[] {
+	if (!flow || (flow.functions.length === 0 && flow.omitted.length === 0)) return [];
+	const lines = [
+		"## Funções alteradas (inteiras) e quem as chama",
+		"",
+		"> Os números são as linhas do arquivo atual. Antes de reportar, confira aqui se o",
+		"> lock, a validação ou o fim do laço já tratam o caso, e suba aos chamadores.",
+		"",
+	];
+	for (const item of flow.functions) {
+		lines.push(
+			`### \`${item.name}\` — \`${item.file}:${item.startLine}-${item.endLine}\``,
+			"",
+			"```ts",
+			...item.code
+				.split("\n")
+				.map((line, index) => `${item.startLine + index}: ${line}`),
+			"```",
+			"",
+		);
+		if (item.callers.length > 0) {
+			lines.push(
+				"Usada em:",
+				"",
+				...item.callers.map((caller) => `- ${caller}`),
+				"",
+			);
+		}
+	}
+	if (flow.omitted.length > 0) {
+		lines.push(
+			"**Não couberam no brief; abra-as no arquivo:**",
+			"",
+			...flow.omitted.map(codeItem),
+			"",
+		);
+	}
+	return lines;
+}
+
 /** Linha de verificação (string legada ou objeto ancorado). */
 function checkItem(
 	item:
@@ -684,6 +745,7 @@ export function defaultRenderBrief(
 
 	lines.push(...businessSection(args));
 	lines.push(...snippetsSection(args));
+	lines.push(...flowSection(args.flow));
 	lines.push(...propagationSection(args));
 	lines.push(...propagationGapSection(args));
 	lines.push(...aiPlanSection(args));
@@ -758,18 +820,22 @@ export type ReconcileBriefArgs = {
 	business?: BusinessSummary | null;
 	/** Arquivos deletados: breaking change é cross-grupo por definição. */
 	deleted?: readonly string[];
+	/** O que o autor declarou sobre a PR. */
+	context?: WatchdogRenderContext | null;
+	/** Ligações de import entre grupos. */
+	boundaries?: readonly string[];
 };
 
 /**
- * Brief da reconciliação do `general` (PRs fatiadas em grupos).
+ * Brief da revisão entre grupos do `general` (PRs fatiadas).
  *
- * Não revê arquivo por arquivo: cruza os relatórios dos grupos para achar o que
- * só aparece **entre** eles (capacidade criada num grupo e não honrada no outro,
- * valor de enum novo sem consumidor, backfill divergente do runtime).
+ * Segue no código os fluxos que atravessam grupos. Ler só os relatórios não
+ * bastava: um relatório registra o que o grupo achou, não o contrato que ele
+ * mudou, e o defeito entre grupos é justamente o que nenhum deles viu.
  */
 export function renderReconcileBrief(args: ReconcileBriefArgs): string[] {
 	const lines: string[] = [
-		"# Brief — Reconciliação do general (`general`)",
+		"# Brief — Reconciliação do general: fluxos entre grupos (`general`)",
 		"",
 		`**Branch:** ${args.branch}`,
 		...(args.worktree ? [`**Worktree:** \`${args.worktree}\``] : []),
@@ -778,8 +844,8 @@ export function renderReconcileBrief(args: ReconcileBriefArgs): string[] {
 		"",
 		"## Papel",
 		"",
-		"Os grupos abaixo já revisaram o diff com patch completo. Você **não** revê",
-		"arquivo por arquivo: procura o que só aparece **entre** os grupos.",
+		"Os grupos abaixo já revisaram seus arquivos isoladamente. Você segue, **no código**,",
+		"os fluxos que saem de um grupo e entram em outro, e procura o que quebra na passagem.",
 		"",
 		"## Grupos revisados",
 		"",
@@ -806,14 +872,28 @@ export function renderReconcileBrief(args: ReconcileBriefArgs): string[] {
 		"",
 		"## Procedimento",
 		"",
-		"1. Leia **só** os relatórios dos grupos (não abra o diff inteiro).",
-		"2. Cruze os grupos pelos fluxos/contratos/estados que o modelo de intenção declara.",
-		"3. Reporte **apenas** o achado que nenhum grupo isolado veria; não repita achado já listado.",
-		"4. `reviewedFiles: []` e `skipped: []` — a cobertura vem dos grupos.",
-		'5. Sem nada cross-grupo → `"findings": []`.',
+		"1. Leia os relatórios dos grupos para não repetir achado já listado.",
+		"2. Para cada ligação entre grupos e cada fluxo do modelo de intenção, abra os dois lados",
+		"   no código: o que um produz é o que o outro espera? (valor, estado, unidade, nulo, ordem)",
+		"3. Percorra o caminho feliz, a falha no meio e a repetição, do começo ao fim do fluxo.",
+		"4. Reporte **apenas** o que depende dos dois lados, com a linha em que falha.",
+		"5. `reviewedFiles: []` e `skipped: []` — a cobertura vem dos grupos.",
+		'6. Sem nada entre grupos → `"findings": []`.',
+		"",
+		"> Limite: **12 leituras e 10 buscas**. Comece pelas ligações que carregam dinheiro, estado",
+		"> ou permissão. Os grupos já revisaram cada lado: não refaça a revisão deles.",
 		"",
 	);
 
+	if (args.boundaries && args.boundaries.length > 0) {
+		lines.push(
+			"## Ligações entre grupos (quem importa → de onde)",
+			"",
+			...args.boundaries.map((item) => `- ${item}`),
+			"",
+		);
+	}
+	if (args.context) lines.push(...renderBriefContext(args.context));
 	const business = args.business
 		? renderBusinessLines(args.business, {
 				flows: 12,

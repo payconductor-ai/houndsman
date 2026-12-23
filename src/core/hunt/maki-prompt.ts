@@ -108,7 +108,8 @@ const CALIBRATION: readonly string[] = [
  * cada arquivo isoladamente e aceitar divergência entre caminhos parecidos.
  */
 const FLOW_CALIBRATION: readonly string[] = [
-	"Seu produto é **achado**, não checklist: `checks`/`rules` são preenchidos em uma passada posterior. Não gaste a resposta listando vereditos.",
+	"Seu produto é **achado**, não checklist. Não gaste a resposta listando vereditos.",
+	"Cada achado será verificado por outra sessão que tentará refutá-lo: suba aos chamadores e confira lock, transação, validação e o fim do laço antes de reportar.",
 	"Para cada fluxo do *Modelo de intenção*: onde começa, onde termina, quem chama, que estado muda e quem lê esse estado depois. A ausência do trecho é achado tanto quanto o trecho errado.",
 	"Percorra os **caminhos irmãos** do fluxo e compare-os entre si: criação × renovação × cancelamento × webhook × retry/erro. Divergência de payload, credencial, split, id ou status entre irmãos é o achado mais comum e o mais caro.",
 	"Siga o **contrato até o consumidor**: mapa de status, enum, `Record<Enum, X>`, schema de model, tipo compartilhado. Um membro novo de enum sem consumidor atualizado quebra em tempo de compilação ou em runtime.",
@@ -118,10 +119,28 @@ const FLOW_CALIBRATION: readonly string[] = [
 	"Não pare no primeiro achado de um arquivo: fluxos de pagamento têm vários lados (criação, renovação, cancelamento, webhook, erro).",
 ];
 
+/** Calibração dos watchdogs de domínio quando não há checklist a preencher. */
+const DOMAIN_CALIBRATION: readonly string[] = [
+	"Seu produto é **achado provado**, não checklist. Use as regras do brief para decidir onde olhar; a regra citada não é, por si só, prova de defeito.",
+	"Antes de reportar, tente derrubar a própria suspeita: abra a função inteira e quem a chama. Lock, transação, validação de entrada ou limite aplicado antes eliminam o achado.",
+	'Regra que pede "replicar o caminho irmão" só vira achado quando a diferença produz um resultado errado que você consegue descrever.',
+	"Tamanho de função, duplicação e estilo só são achado quando **esta PR** piorou o caso.",
+	"`rule` nunca fica vazio: finding de regra copia o texto da regra do brief (sem o número) **e informa `ruleId`** (o id entre colchetes); emergente usa `Lógica: <descrição>` ou `Domínio: <descrição>` (com `impactClass`).",
+	'Dúvida que você não fechou não é achado: não peça ao leitor para "conferir" ou "confirmar".',
+	"Zero achados é uma resposta válida.",
+];
+
 /** Monta o prompt enviado ao maki para um brief. */
 export function renderHuntPrompt(input: HuntPromptInput): string {
 	const bookkeeping = input.bookkeeping !== false;
 	const business = input.requestBusiness === true;
+	const flow =
+		input.watchdogId === "general" || input.watchdogId.startsWith("general.");
+	const calibration = bookkeeping
+		? CALIBRATION
+		: flow
+			? FLOW_CALIBRATION
+			: DOMAIN_CALIBRATION;
 	return [
 		`Você é o watchdog \`${input.watchdogId}\` do projeto ${input.projectName}.`,
 		"Execute o brief abaixo e devolva os achados como JSON.",
@@ -147,7 +166,7 @@ export function renderHuntPrompt(input: HuntPromptInput): string {
 		"",
 		"## Calibração",
 		"",
-		...(bookkeeping ? CALIBRATION : FLOW_CALIBRATION).map((line) => `- ${line}`),
+		...calibration.map((line) => `- ${line}`),
 		"",
 		"### Schema",
 		"",
@@ -187,6 +206,31 @@ export function renderResumeSuffix(error: string, watchdogId: string): string {
 		"completo no schema abaixo — sem markdown, sem texto antes ou depois.",
 		"",
 		outputSchema(watchdogId, { bookkeeping: true, business: false }),
+	].join("\n");
+}
+
+/** Retoma uma sessão interrompida, só com os arquivos que ficaram para trás. */
+export function renderContinuePrompt(
+	watchdogId: string,
+	files: readonly string[],
+): string {
+	return [
+		"## Continuação da revisão",
+		"",
+		"Você foi interrompido antes de terminar. Agora há orçamento para continuar de onde",
+		"parou, e as ferramentas de leitura e busca estão liberadas de novo.",
+		"",
+		"Faltam estes arquivos, nesta ordem:",
+		"",
+		...files.map((file) => `- \`${file}\``),
+		"",
+		"- O brief, os patches e o que você já leu continuam valendo: **não releia**.",
+		"- Termine um arquivo antes de abrir o próximo. Com o patch já no brief, só abra código",
+		"  para confirmar uma suspeita concreta.",
+		"- Responda com o mesmo JSON do contrato, só com o que é **novo** desta etapa:",
+		`  \`watchdogId\` = \`${watchdogId}\`, \`findings\` novos e \`reviewedFiles\` com os arquivos`,
+		"  desta lista que você terminou.",
+		"- Arquivo que não se aplica vai em `skipped` com o motivo concreto.",
 	].join("\n");
 }
 

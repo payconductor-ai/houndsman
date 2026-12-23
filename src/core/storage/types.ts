@@ -7,6 +7,7 @@
  */
 
 import type { FindingsStateFile } from "../findings-state";
+import type { RunFindingRecord, RunRecord } from "../run-ledger";
 
 /** Estados de execução de uma run. */
 export type ReviewStatus = "reviewing" | "review_done" | "fixing" | "fix_done";
@@ -114,6 +115,7 @@ export type ArtifactKind =
 	| "resume"
 	| "technical"
 	| "verify"
+	| "verification"
 	| "ast"
 	| "ast-impact"
 	| "ai"
@@ -166,13 +168,28 @@ export interface StorageProvider {
 
 	/** Estado de triagem completo; null se a review ainda não tem findings. */
 	readFindings(reviewId: string): FindingsStateFile | null;
-	/** Substitui o estado de triagem (transacional no SQLite). */
+	/**
+	 * Substitui o estado de triagem (transacional no SQLite) e propaga as decisões
+	 * para as execuções já registradas dessa review.
+	 */
 	writeFindings(reviewId: string, state: FindingsStateFile): void;
 
 	readArtifact(reviewId: string, name: string): ArtifactRecord | null;
 	writeArtifact(reviewId: string, input: WriteArtifactInput): ArtifactRecord;
 	listArtifacts(reviewId: string): ArtifactRecord[];
 	deleteArtifact(reviewId: string, name: string): void;
+
+	/**
+	 * Grava a fotografia de uma execução. Regravar o mesmo id substitui a anterior;
+	 * o registro sobrevive à exclusão da review.
+	 */
+	recordRun(run: RunRecord, findings: readonly RunFindingRecord[]): void;
+	/** Execuções registradas (mais recentes primeiro); sem chave = todas. */
+	listRuns(repoKey?: string): RunRecord[];
+	/** Achados das execuções informadas; sem ids = todos. */
+	listRunFindings(runIds?: readonly string[]): RunFindingRecord[];
+	/** Associa a PR às execuções da branch que ainda não a conhecem. */
+	linkRunsToPr(repoKey: string, branch: string, prNumber: number): number;
 
 	/** Manutenção do backend (SQLite: `PRAGMA optimize` + `VACUUM`). */
 	maintain(): void;

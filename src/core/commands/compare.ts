@@ -55,6 +55,7 @@ type HuntShape = {
 	model?: string;
 	durationMs?: number;
 	businessScore?: number;
+	costCap?: { spentUsd?: number };
 	totals?: {
 		totalTokens?: number;
 		inputTokens?: number;
@@ -215,7 +216,7 @@ function snapshotOf(
 				? hunt?.totals?.totalTokens
 				: (hunt?.totals?.inputTokens ?? 0) + (hunt?.totals?.outputTokens ?? 0) ||
 					aiUsage?.total?.totalTokens,
-		costUsd: hunt?.totals?.costUsd,
+		costUsd: hunt?.costCap?.spentUsd ?? hunt?.totals?.costUsd,
 	};
 }
 

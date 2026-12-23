@@ -19,6 +19,7 @@ import {
 	CONTEXT_SUMMARY_FILE,
 	displayPath,
 	PROJECT_DIR,
+	VERIFICATION_FILE,
 } from "../paths";
 import type { ContextPaths } from "../pr-context";
 import {
@@ -29,6 +30,7 @@ import {
 	type WatchdogReport,
 } from "../report-builder";
 import { systemClock } from "../services/clock";
+import { parseVerificationFile, type VerificationFile } from "../verification";
 import { workRoot } from "./paths";
 import type { ReviewRecord } from "./types";
 
@@ -168,6 +170,28 @@ export class ReviewWorkArea {
 	writeFinding(id: string, content: string): void {
 		mkdirSync(this.findingsDir, { recursive: true });
 		writeFileSync(this.findingFile(id), content);
+	}
+
+	/** Grava os vereditos da verificação independente. */
+	writeVerification(file: VerificationFile): void {
+		mkdirSync(this.root, { recursive: true });
+		writeFileSync(this.file(VERIFICATION_FILE), `${JSON.stringify(file, null, 2)}\n`);
+	}
+
+	/** Remove os vereditos de uma rodada anterior. */
+	clearVerification(): void {
+		rmSync(this.file(VERIFICATION_FILE), { force: true });
+	}
+
+	/** Vereditos da rodada (null quando a etapa não rodou). */
+	readVerification(): VerificationFile | null {
+		const path = this.file(VERIFICATION_FILE);
+		if (!existsSync(path)) return null;
+		try {
+			return parseVerificationFile(readJsonFile(path));
+		} catch {
+			return null;
+		}
 	}
 
 	writeContext(context: unknown, brief: string): void {

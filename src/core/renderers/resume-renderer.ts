@@ -75,10 +75,25 @@ export type ReviewResumeInput = {
 	domains?: readonly ResumeDomain[];
 	/** Funil de persistência dos achados (bruto → persistido + descartes). */
 	funnel?: ResumeFunnel;
+	/** Achados retirados pela verificação independente, com o motivo. */
+	removedByVerifier?: readonly ResumeRemoved[];
+	/** Achados em que as sessões do verificador discordaram (fora da contagem). */
+	disputed?: readonly MergedFinding[];
+	/** Etapas que o teto de custo deixou de fora. */
+	costNote?: string;
 	/** Candidatos da pré-análise que nenhum watchdog confirmou. */
 	candidates?: readonly JevCandidate[];
 	/** Aviso opcional no topo (ex.: revisão incremental). */
 	note?: string;
+};
+
+/** Achado retirado pelo verificador. */
+export type ResumeRemoved = {
+	file: string;
+	line?: number;
+	message: string;
+	reason: string;
+	detail: string;
 };
 
 const STATUS_BY_SEVERITY: Record<
@@ -255,6 +270,46 @@ function funnelSection(funnel: ResumeFunnel | undefined): string[] {
 	];
 }
 
+/** Retirados pelo verificador: ficam à vista para quem quiser contestar. */
+function removedSection(removed: readonly ResumeRemoved[]): string[] {
+	if (removed.length === 0) return [];
+	const lines = [
+		`## Retirados pelo verificador (${removed.length})`,
+		"",
+		"> Uma sessão independente derrubou ou uniu estes achados, com prova no código.",
+		"> Detalhe completo em `verification.json`.",
+		"",
+	];
+	for (const item of removed.slice(0, 12)) {
+		const place = item.line === undefined ? item.file : `${item.file}:${item.line}`;
+		lines.push(
+			`- **${item.reason}** · \`${place}\` — ${truncate(item.message, 120)} → ${truncate(item.detail, 180)}`,
+		);
+	}
+	if (removed.length > 12) lines.push(`- … +${removed.length - 12}`);
+	lines.push("");
+	return lines;
+}
+
+/** Sem acordo entre as sessões: não contam no veredito, mas podem ser reais. */
+function disputedSection(disputed: readonly MergedFinding[]): string[] {
+	if (disputed.length === 0) return [];
+	const lines = [
+		`## Sem acordo (${disputed.length})`,
+		"",
+		"> Uma sessão do verificador manteve e a outra retirou. Não contam na conclusão,",
+		"> mas podem ser reais: os dois argumentos estão no cartão de cada achado.",
+		"",
+	];
+	for (const item of disputed.slice(0, 12)) {
+		const place = item.line === undefined ? item.file : `${item.file}:${item.line}`;
+		lines.push(`- ${item.severity} · \`${place}\` — ${truncate(item.message, 160)}`);
+	}
+	if (disputed.length > 12) lines.push(`- … +${disputed.length - 12}`);
+	lines.push("");
+	return lines;
+}
+
 /** Candidatos da pré-análise que nenhum watchdog confirmou (não bloqueiam). */
 function candidatesSection(
 	candidates: readonly JevCandidate[],
@@ -312,10 +367,22 @@ export function renderReviewResume(input: ReviewResumeInput): string {
 	const candidates = candidatesSection(input.candidates ?? [], input.findings).join(
 		"\n",
 	);
+	const removed = removedSection(input.removedByVerifier ?? []).join("\n");
+	const disputed = disputedSection(input.disputed ?? []).join("\n");
+	const costNote = input.costNote ? `> ⚠️ ${input.costNote}` : "";
 	const conclusion = conclusionSection(input.findings).join("\n");
 
 	// Tabelas e conclusão primeiro: o que sobra é o orçamento do texto narrativo.
-	const reserved = [header, coverage, funnel, candidates, conclusion]
+	const reserved = [
+		header,
+		costNote,
+		coverage,
+		funnel,
+		disputed,
+		removed,
+		candidates,
+		conclusion,
+	]
 		.filter((part) => part.length > 0)
 		.join("\n\n").length;
 	const budget = Math.max(MIN_NARRATIVE_CHARS, RESUME_MAX_CHARS - reserved);
@@ -326,7 +393,18 @@ export function renderReviewResume(input: ReviewResumeInput): string {
 		budget - businessMax,
 	);
 
-	const body = [header, business, technical, coverage, funnel, candidates, conclusion]
+	const body = [
+		header,
+		costNote,
+		business,
+		technical,
+		coverage,
+		funnel,
+		disputed,
+		removed,
+		candidates,
+		conclusion,
+	]
 		.map((part) => part.trim())
 		.filter((part) => part.length > 0)
 		.join("\n\n");
