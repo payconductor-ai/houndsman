@@ -158,7 +158,7 @@ describe("nomes de diretório do worktree", () => {
 	const manager = new WorktreeManager(
 		new GitRepository(createGitRunner(process.cwd())),
 		{
-			repoKey: "remote:github.com/tradinglabs-io/pay.conductor",
+			repoKey: "remote:github.com/acme/shop",
 			repoRoot: process.cwd(),
 			baseDir: join(tmpdir(), "houndsman-worktrees"),
 		},

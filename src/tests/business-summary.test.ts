@@ -117,7 +117,7 @@ describe("parseBusinessSummary", () => {
 				intent: "  Entregar Y  ",
 				flows: [{ name: "Renovação", trigger: "job", files: ["src/a.ts"] }],
 				invariants: ["split sempre presente"],
-				contracts: [{ name: "AutomaticPix", sides: ["asaas", "processor"] }],
+				contracts: [{ name: "Subscription", sides: ["provider", "processor"] }],
 				states: [{ name: "authorization", transitions: ["ativa → cancelada"] }],
 			},
 			"deterministic",
@@ -340,8 +340,8 @@ describe("política de severidade (lógica/domínio)", () => {
 			...base,
 			rule: "Lógica: subscription sem authorize",
 			severity: "blocking",
-			scenario: "renovação de assinatura Pix",
-			evidence: "this.sendAutomaticPixPayment(data)",
+			scenario: "renovação de assinatura",
+			evidence: "this.sendRenewalPayment(data)",
 		});
 		expect(finding.basis).toBe("logic");
 		expect(finding.severity).toBe("blocking");

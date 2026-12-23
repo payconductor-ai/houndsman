@@ -30,7 +30,7 @@ export type BusinessFlow = {
 /** Contrato/paridade entre lados (provider × orquestrador, adapter × tipo). */
 export type BusinessContract = {
 	name: string;
-	/** Lados que precisam concordar (ex.: `asaas`, `charge-processor`). */
+	/** Lados que precisam concordar (ex.: `provider`, `order-processor`). */
 	sides?: string[];
 	/** O que precisa ser verdadeiro em todos os lados. */
 	expectation?: string;

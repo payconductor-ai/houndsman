@@ -260,7 +260,7 @@ describe("dedupeFindings", () => {
 				finding({
 					file: "src/pay.ts",
 					line: 2,
-					rule: "Domínio: sentAmount vem da adquirente sem validação de faixa",
+					rule: "Domínio: sentAmount vem do provider sem validação de faixa",
 					basis: "domain",
 				}),
 			]),
@@ -445,14 +445,14 @@ describe("paráfrases entre watchdogs", () => {
 					file: "src/pay.ts",
 					line: 10,
 					message:
-						"A decisão de qual valor foi enviado ficou embutida em sendWithdraw, que mistura banco e HTTP: não há teste isolado.",
+						"A decisão de qual valor foi enviado ficou embutida em sendOrder, que mistura banco e HTTP: não há teste isolado.",
 					action: "Extrair a resolução do valor para uma função pura exportada e testá-la.",
 				},
 				{
 					file: "src/pay.ts",
 					line: 10,
 					message:
-						"O valor devolvido pela adquirente entra sem validação de faixa e pode superar o autorizado.",
+						"O valor devolvido pelo provider entra sem validação de faixa e pode superar o autorizado.",
 					action: "Validar a faixa aceita antes de persistir; fora dela, tratar como resposta inconsistente.",
 				},
 			),
@@ -461,7 +461,7 @@ describe("paráfrases entre watchdogs", () => {
 
 	test("agrupa paráfrases sem mesclar os achados", () => {
 		const reports = [
-			report("withdraw-flows", [
+			report("order-flows", [
 				finding({
 					file: "src/pay.ts",
 					line: 10,
@@ -471,11 +471,11 @@ describe("paráfrases entre watchdogs", () => {
 					action: fallback,
 				}),
 			]),
-			report("acquirer-integrations", [
+			report("provider-integrations", [
 				finding({
 					file: "src/pay.ts",
 					line: 20,
-					rule: "Payload e status recebidos do adquirente são normalizados",
+					rule: "Payload e status recebidos do provider são normalizados",
 					message:
 						"Com allowPartialAmount habilitado, o caminho de safeParse com falha continua registrando o valor integral enviado.",
 					action: fallback,

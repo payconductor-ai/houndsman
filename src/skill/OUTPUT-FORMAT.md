@@ -62,8 +62,8 @@ staging global da review:
 | `findings[].message` | string | ✅ | O que está errado (curto, específico) |
 | `findings[].action` | string | ✅ | O que fazer |
 | `findings[].evidence` | string | — | Trecho que comprova o achado |
-| `findings[].scenario` | string | — | Gatilho concreto que expõe o gap (ex.: "renovação de assinatura Pix sem split") |
-| `findings[].impact` | string | — | Consequência observável (ex.: "cobrança recriada sem o split configurado") |
+| `findings[].scenario` | string | — | Gatilho concreto que expõe o gap (ex.: "renovação de assinatura sem o desconto") |
+| `findings[].impact` | string | — | Consequência observável (ex.: "cobrança recriada sem o desconto configurado") |
 | `findings[].impactClass` | `"flow-break" \| "contract-drift" \| "degradation" \| "cosmetic"` | emergente | Classe de impacto que define a severidade fora de regra |
 | `findings[].confidence` | number | — | Confiança do revisor (0–1) |
 | `findings[].basis` | `"rule" \| "logic" \| "domain"` | — | Origem do achado; inferida pelo prefixo `Lógica:`/`Domínio:` |
@@ -159,7 +159,7 @@ que não correspondem a uma regra explícita, usando os prefixos reservados:
 
 Demonstre o gap em três partes:
 
-1. `scenario` — o gatilho concreto (ex.: "`AsaasSplit` recebe `RenewAutomaticPix`").
+1. `scenario` — o gatilho concreto (ex.: "`DiscountPolicy` recebe `RenewSubscription`").
 2. `message` — o comportamento observado e o invariante/regra violado.
 3. `evidence` — o trecho que comprova.
 

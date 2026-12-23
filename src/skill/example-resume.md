@@ -27,7 +27,7 @@ eventos e sem reenvio manual.
 |---|---|---|---|
 | Arquitetura Backend | 2 | 3/3 | — |
 | Pagamentos & Integrações | 1 | 4/4 | — |
-| Acquirer Integrations | 2 | 3/4 | 1 |
+| Provider Integrations | 2 | 3/4 | 1 |
 
 ## Candidatos não verificados (1)
 

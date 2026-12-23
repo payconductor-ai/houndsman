@@ -299,7 +299,7 @@ describe("AiBusinessSummarizer", () => {
 			intent: "Entregar o split",
 			flows: [{ name: "Renovação", trigger: "job", files: ["src/alpha/a.ts"] }],
 			invariants: ["split sempre presente"],
-			contracts: [{ name: "AutomaticPix", sides: ["asaas", "processor"] }],
+			contracts: [{ name: "Subscription", sides: ["provider", "processor"] }],
 			states: [],
 		}));
 		const summarizer = new AiBusinessSummarizer(new AiClient({ project, provider }));
