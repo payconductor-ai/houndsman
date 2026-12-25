@@ -494,11 +494,13 @@ export type HoundsmanAi = {
 /** Harness local da capability \`hunt\` (\`houndsman hunt\`) — opcional. */
 export type HoundsmanHunt = {
 	enabled?: boolean;
+	harness?: "maki" | "claude";
 	model?: string;
 	concurrency?: number;
 	timeoutMs?: number;
 	retries?: number;
 	binaryPath?: string;
+	claudePath?: string;
 };
 
 /**

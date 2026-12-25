@@ -102,6 +102,9 @@ houndsman hunt doctor         # diagnóstico (não falha se o maki não existir)
 houndsman hunt --pr 456       # prepare → maki (1 processo por brief) → finalize
 ```
 
+Com o Claude Code CLI instalado, `--harness claude` (ou `hunt.harness: "claude"`) troca o maki
+por ele. O modelo e a chave continuam sendo os do houndsman, não os do seu login.
+
 Os dois caminhos produzem os mesmos artefatos e usam o mesmo staging. A skill
 `/houndsman hunt` continua sendo o caminho canônico para agentes externos.
 

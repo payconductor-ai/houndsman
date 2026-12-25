@@ -15,15 +15,16 @@ import type { HoundsmanConfig } from "../../core/config";
 import { churnOf } from "../../core/domain/budget";
 import type { ReviewContext } from "../../core/engine/review-context";
 import { resolveReviewWorkspace } from "../../core/engine/review-workspace";
+import { resolveClaudeBinary } from "../../core/hunt/claude-runner";
 import { CostCap, costLimitFor } from "../../core/hunt/cost-cap";
 import { DirectRunner } from "../../core/hunt/direct-runner";
 import type { VerifyEvent } from "../../core/hunt/finding-verifier";
+import { type Harness, harnessKind, requireHarness } from "../../core/hunt/harness";
 import { type HuntEvent, HuntRunner } from "../../core/hunt/hunt-runner";
 import {
 	installMaki,
 	makiSourceLabel,
 	probeMakiVersion,
-	requireMakiBinary,
 	resolveMakiBinary,
 	uninstallMaki,
 } from "../../core/hunt/maki-install";
@@ -34,7 +35,6 @@ import {
 	resolveMakiModel,
 } from "../../core/hunt/maki-model";
 import type { MakiProcessRunner } from "../../core/hunt/maki-runner";
-import { SpawnMakiRunner } from "../../core/hunt/maki-runner";
 import { verifyStagedFindings } from "../../core/hunt/verify-run";
 import { formatDuration, type LoggerLike, ProgressBoard } from "../../core/logging";
 import { displayPath } from "../../core/paths";
@@ -102,19 +102,19 @@ export class HuntCommand implements Command {
 
 		const project = new ProjectConfig(config);
 		const harnessStarted = Date.now();
-		context.logger.step("Verificando o binário do maki e o modelo do harness…");
+		context.logger.step("Verificando o harness e o modelo…");
 		let model: ReturnType<typeof requireMakiModel>;
-		let binary: ReturnType<typeof requireMakiBinary>;
+		let harness: Harness;
 		try {
 			model = requireMakiModel(project, parser.value("--hunt-model"));
-			binary = requireMakiBinary(config.hunt?.binaryPath);
+			harness = requireHarness(project, model.spec, parser.value("--harness"));
 		} catch (error) {
 			context.err(messageOf(error));
 			return 1;
 		}
 		stepDone(
 			context.logger,
-			`Harness pronto: ${model.spec} · ${displayPath(binary.path)}`,
+			`Harness pronto: ${model.spec} · ${harness.label}`,
 			harnessStarted,
 		);
 		let workspace: ReturnType<typeof resolveReviewWorkspace>;
@@ -229,10 +229,9 @@ export class HuntCommand implements Command {
 						`(preparação: ${preparationUsd === undefined ? "preço do modelo desconhecido" : `$${preparationUsd.toFixed(4)}`}).`,
 				);
 			}
-			const maki = costCap.meter(
-				new SpawnMakiRunner(binary.path, priceOf(model.spec, project.ai.prices)),
-			);
+			const maki = costCap.meter(harness.runner);
 			const runner = new HuntRunner({
+				engine: harness.kind,
 				work: session.context.work,
 				root: session.context.root,
 				projectName: config.projectName,
@@ -474,7 +473,11 @@ export class HuntCommand implements Command {
 			const config = await context.config();
 			const project = new ProjectConfig(config);
 			const model = requireMakiModel(project, parser.value("--hunt-model"));
-			const binary = requireMakiBinary(config.hunt?.binaryPath);
+			const harness = requireHarness(
+				project,
+				model.spec,
+				parser.value("--harness"),
+			);
 			const engine = await context.engine();
 			try {
 				// `finalize` só localiza a revisão existente; nada é consolidado aqui.
@@ -495,12 +498,7 @@ export class HuntCommand implements Command {
 						project.huntTimeoutMs,
 					retries: parser.has("--no-retry") ? 0 : project.huntRetries,
 					memory: project.huntMemory && !parser.has("--no-memory"),
-					runner: costCap.meter(
-						new SpawnMakiRunner(
-							binary.path,
-							priceOf(model.spec, project.ai.prices),
-						),
-					),
+					runner: costCap.meter(harness.runner),
 					direct: directRunnerFor(project, model, costCap),
 					costCap,
 					onEvent: (event) => logVerifyEvent(event, context.logger),
@@ -598,6 +596,14 @@ export class HuntCommand implements Command {
 					`${version ? `, v${version}` : ""}).`,
 			);
 		}
+
+		const claude = resolveClaudeBinary(config.hunt?.claudePath);
+		context.logger.bullet(
+			claude && existsSync(claude)
+				? `✅ Claude CLI: ${displayPath(claude)}.`
+				: "⚠️  Claude CLI: não encontrado (opcional — só para `--harness claude`).",
+		);
+		context.logger.bullet(`harness escolhido: ${harnessKind(project)}.`);
 
 		const model = resolveMakiModel(project);
 		context.logger.bullet(

@@ -222,6 +222,12 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
 - **Raciocínio ligado em configuração própria.** O maki vem com o raciocínio desligado e não tem
   opção de linha de comando para ele. O houndsman grava `<HOUNDSMAN_HOME>/maki-config/maki/init.lua`
   (nível `medium`) e aponta suas sessões para lá; a configuração pessoal do maki não muda.
+- **Claude CLI como harness opcional.** `--harness claude` ou `hunt.harness: "claude"` roda as
+  sessões no Claude Code CLI do PATH (`HOUNDSMAN_CLAUDE_PATH` ou `hunt.claudePath` indicam
+  outro). O modelo e a chave são os do houndsman: atende os providers `deepseek` (endpoint
+  compatível) e `anthropic`. As sessões usam `<HOUNDSMAN_HOME>/claude-config`, só ferramentas de
+  leitura e raciocínio `medium`; login, hooks, plugins e instruções pessoais ficam de fora. O
+  custo sai do preço do modelo, porque o CLI calcula pelo preço da Anthropic.
 - **Limite de turnos e de verba aplicado pelo houndsman.** O maki aceita `--max-turns`, mas não o
   respeita. O harness acompanha turnos e custo, interrompe a sessão no limite e pede a conclusão
   com o que já foi lido (`core/hunt/turn-guard.ts`). Se faltou arquivo, ele **continua a mesma
@@ -544,7 +550,7 @@ lembretes são somados, mas o nome, a descrição e o escopo não mudam; o `doct
 | `houndsman --finalize` | Passo 3 — gera o relatório (`--print` imprime o resumo) |
 | `houndsman artifacts [sub]` | Lê os artefatos da run (`list`/`cat <nome>`/`path <nome>`, `--json`) |
 | `houndsman resume` | Imprime o `review-resume.md` (atalho de `artifacts cat`) |
-| `houndsman hunt [--pr <n>]` | Harness local opcional (maki): prepare → watchdogs → finalize |
+| `houndsman hunt [--pr <n>]` | Harness local opcional (maki ou, com `--harness claude`, Claude CLI): prepare → watchdogs → finalize |
 | `houndsman hunt install` | Baixa o maki fixado para `<HOUNDSMAN_HOME>/tools/maki` |
 | `houndsman worktree <ação>` | `list`/`add`/`remove`/`prune`/`path` dos worktrees |
 | `houndsman watchdog <id>` | Contexto de um watchdog (`--rules`, `--json`) |
@@ -560,7 +566,7 @@ Flags do prepare/finalize: `--base <branch>` (default `main`) · `--head <ref>` 
 `compare`: `--a` · `--b` · `--list` · `--stability` · `--variant` · `--branch` · `--json`.
 
 Globais: `--json` · `--version` · `--help`.
-`hunt`: `--allow-partial` · `--no-context` · `--hunt-model` · `--hunt-concurrency` ·
+`hunt`: `--allow-partial` · `--no-context` · `--harness <maki|claude>` · `--hunt-model` · `--hunt-concurrency` ·
 `--hunt-timeout` · `--no-verify` · `--no-memory` · `--checklist` · `--no-checklist` · `--second-opinion` · `--no-second-opinion` · `--max-cost <usd>` · `--refresh-intent` ·
 `--refresh-ai-plans`.
 `server`: `--editor <auto|vscode|jetbrains|none>`.

@@ -147,6 +147,11 @@ export type HoundsmanWorktrees = {
 export type HoundsmanHunt = {
 	/** Desliga o harness local sem desinstalar o binário (default: ligado). */
 	enabled?: boolean;
+	/**
+	 * Harness das sessões: `"maki"` (default) ou `"claude"` (Claude Code CLI instalado na
+	 * máquina, com o modelo e a chave de `ai`; atende os providers deepseek e anthropic).
+	 */
+	harness?: "maki" | "claude";
 	/** Modelo no formato do maki (`provider/model-id`). Default: derivado de `ai`. */
 	model?: string;
 	/** Processos maki simultâneos (default: 8). */
@@ -179,8 +184,10 @@ export type HoundsmanHunt = {
 	 * `0` desliga). PR menor recebe um teto proporcional às linhas alteradas.
 	 */
 	maxCostUsd?: number;
-	/** Caminho explícito do binário (`HOUNDSMAN_MAKI_PATH` tem precedência). */
+	/** Caminho explícito do maki (`HOUNDSMAN_MAKI_PATH` tem precedência). */
 	binaryPath?: string;
+	/** Caminho explícito do Claude CLI (`HOUNDSMAN_CLAUDE_PATH` tem precedência). */
+	claudePath?: string;
 };
 
 /** Backend de persistência (reviews, findings e artefatos). */

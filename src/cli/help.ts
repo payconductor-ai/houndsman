@@ -323,8 +323,10 @@ Flags:
   --worktree <path>   Worktree já existente
   --allow-partial     Finaliza mesmo se algum watchdog falhar (findings vazios)
   --no-context        Não coleta o contexto da PR via gh
-  --hunt-model <m>    Modelo do maki (provider/model-id)
-  --hunt-concurrency  Processos maki simultâneos
+  --harness <h>       Harness das sessões: maki (padrão) ou claude (Claude Code CLI
+                      instalado, com o modelo e a chave do houndsman)
+  --hunt-model <m>    Modelo do harness (provider/model-id)
+  --hunt-concurrency  Sessões simultâneas
   --hunt-timeout      Timeout por watchdog (ms)
   --no-retry          Não repete saída inválida
   --no-verify         Não verifica os achados antes da triagem
@@ -350,7 +352,8 @@ Instalação:
 Ambiente:
   HOUNDSMAN_MAKI_PATH     Binário do maki (vence a instalação gerenciada)
   HOUNDSMAN_MAKI_VERSION  Versão a instalar (default: a fixada no pacote)
-  HOUNDSMAN_DEEP_SEEK_API_KEY  Credencial reaproveitada pelo maki (provider deepseek)`;
+  HOUNDSMAN_CLAUDE_PATH   Executável do Claude CLI (default: o do PATH)
+  HOUNDSMAN_DEEP_SEEK_API_KEY  Credencial reaproveitada pelo harness (provider deepseek)`;
 
 /** Ajuda do `watchdog`. */
 export const WATCHDOG_HELP = `Uso: houndsman watchdog <id> [flags]

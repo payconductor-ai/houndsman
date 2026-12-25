@@ -21,6 +21,7 @@ export const ENV_NAMES = {
 	anthropicApiKey: "HOUNDSMAN_ANTHROPIC_API_KEY",
 	makiPath: "HOUNDSMAN_MAKI_PATH",
 	makiVersion: "HOUNDSMAN_MAKI_VERSION",
+	claudePath: "HOUNDSMAN_CLAUDE_PATH",
 	home: "HOUNDSMAN_HOME",
 	localAppData: "LOCALAPPDATA",
 	xdgDataHome: "XDG_DATA_HOME",
@@ -39,6 +40,8 @@ export type HoundsmanEnv = {
 	makiPath?: string;
 	/** Versão do maki a instalar (default: a fixada pelo pacote). */
 	makiVersion?: string;
+	/** Caminho explícito do Claude CLI (harness opcional do `hunt`). */
+	claudePath?: string;
 	home?: string;
 	localAppData?: string;
 	xdgDataHome?: string;
@@ -62,6 +65,7 @@ export function readEnv(): HoundsmanEnv {
 		anthropicApiKey: read(ENV_NAMES.anthropicApiKey),
 		makiPath: read(ENV_NAMES.makiPath),
 		makiVersion: read(ENV_NAMES.makiVersion),
+		claudePath: read(ENV_NAMES.claudePath),
 		home: read(ENV_NAMES.home),
 		localAppData: read(ENV_NAMES.localAppData),
 		xdgDataHome: read(ENV_NAMES.xdgDataHome),
@@ -93,6 +97,9 @@ export const env = {
 	},
 	get makiVersion(): string | undefined {
 		return read(ENV_NAMES.makiVersion);
+	},
+	get claudePath(): string | undefined {
+		return read(ENV_NAMES.claudePath);
 	},
 	get home(): string | undefined {
 		return read(ENV_NAMES.home);

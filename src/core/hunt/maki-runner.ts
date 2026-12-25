@@ -193,23 +193,56 @@ export function makiArgs(model: string, resume?: string, maxTurns?: number): str
 	];
 }
 
+/** O que muda de um harness para outro na execução de uma sessão. */
+export type HarnessDriver = {
+	/** Nome usado nas mensagens de erro. */
+	name: string;
+	command(request: MakiRunRequest): string[];
+	/** Ambiente completo do processo filho. */
+	env(request: MakiRunRequest): Record<string, string | undefined>;
+	/**
+	 * Converte cada linha da saída para o `stream-json` do maki. Quem o define roda
+	 * sempre em modo contínuo.
+	 */
+	translator?(request: MakiRunRequest): (raw: string) => string[];
+};
+
+/** Driver do maki. */
+function makiDriver(binary: string): HarnessDriver {
+	return {
+		name: "maki",
+		command: (request) => [
+			binary,
+			...makiArgs(request.model, request.resume, request.maxTurns),
+		],
+		env: (request) => ({
+			...process.env,
+			...makiConfigEnv(),
+			[request.apiKeyEnv]: request.apiKey,
+		}),
+	};
+}
+
 /** Runner real, via `Bun.spawn`. */
 export class SpawnMakiRunner implements MakiProcessRunner {
-	private readonly binary: string;
+	private readonly driver: HarnessDriver;
 	private readonly price?: ModelPrice;
 
 	/** Sem `price`, a verba em dólares não é acompanhada: vale só o limite de turnos. */
-	constructor(binary: string, price?: ModelPrice) {
-		this.binary = binary;
+	constructor(harness: string | HarnessDriver, price?: ModelPrice) {
+		this.driver = typeof harness === "string" ? makiDriver(harness) : harness;
 		this.price = price;
 	}
 
 	async run(request: MakiRunRequest): Promise<MakiRunResult> {
 		const started = Date.now();
+		const { name } = this.driver;
+		const translate = this.driver.translator?.(request);
+		const limited = request.maxTurns !== undefined && request.maxTurns > 0;
 		const guard =
-			request.maxTurns && request.maxTurns > 0
+			limited || translate
 				? new TurnGuard(
-						request.maxTurns,
+						limited ? (request.maxTurns as number) : Number.POSITIVE_INFINITY,
 						request.maxCostUsd !== undefined && this.price
 							? { maxUsd: request.maxCostUsd, price: this.price }
 							: undefined,
@@ -217,23 +250,13 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 				: null;
 		let timedOut = false;
 		try {
-			const proc = Bun.spawn(
-				[
-					this.binary,
-					...makiArgs(request.model, request.resume, request.maxTurns),
-				],
-				{
-					cwd: request.cwd,
-					env: {
-						...process.env,
-						...makiConfigEnv(),
-						[request.apiKeyEnv]: request.apiKey,
-					},
-					stdin: "pipe",
-					stdout: "pipe",
-					stderr: "pipe",
-				},
-			);
+			const proc = Bun.spawn(this.driver.command(request), {
+				cwd: request.cwd,
+				env: this.driver.env(request),
+				stdin: "pipe",
+				stdout: "pipe",
+				stderr: "pipe",
+			});
 
 			try {
 				if (guard) {
@@ -253,7 +276,7 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 			// os pipes segura o EOF mesmo depois que o processo direto morre.
 			const stdoutReader = proc.stdout.getReader();
 			const stderrReader = proc.stderr.getReader();
-			const obey = (raw: string): void => {
+			const obeyLine = (raw: string): void => {
 				const step = guard?.feed(raw);
 				try {
 					if (step?.send) {
@@ -264,6 +287,9 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 				} catch {
 					// O processo encerrou antes: o exit code explica.
 				}
+			};
+			const obey = (raw: string): void => {
+				for (const line of translate?.(raw) ?? [raw]) obeyLine(line);
 			};
 			const readAll = async (
 				reader: ReadableStreamDefaultReader<Uint8Array>,
@@ -318,7 +344,7 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 			if (timedOut) {
 				return {
 					ok: false,
-					error: `Timeout após ${Math.round(durationMs / 1000)}s no maki.`,
+					error: `Timeout após ${Math.round(durationMs / 1000)}s no ${name}.`,
 					metrics,
 					stderr,
 					exitCode,
@@ -331,7 +357,7 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 					error:
 						parsed?.result?.trim() ||
 						stderr.trim() ||
-						`maki saiu com código ${exitCode}.`,
+						`${name} saiu com código ${exitCode}.`,
 					metrics,
 					stderr,
 					exitCode,
@@ -340,7 +366,7 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 			if (typeof parsed?.result !== "string" || parsed.result.trim().length === 0) {
 				return {
 					ok: false,
-					error: "maki não retornou `result` (esperado com --output-format json).",
+					error: `${name} não retornou \`result\` (esperado com --output-format json).`,
 					metrics,
 					stderr,
 					exitCode,
@@ -358,8 +384,8 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 				ok: false,
 				error:
 					error instanceof Error
-						? `Falha ao executar o maki: ${error.message}`
-						: `Falha ao executar o maki: ${String(error)}`,
+						? `Falha ao executar o ${name}: ${error.message}`
+						: `Falha ao executar o ${name}: ${String(error)}`,
 				metrics: { durationMs: Date.now() - started },
 				stderr: "",
 			};

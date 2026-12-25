@@ -20,6 +20,7 @@ import { systemClock } from "../services/clock";
 import type { ReviewWorkArea } from "../storage/work-area";
 import type { VerificationTotals } from "../verification";
 import { type CostCap, type CostCapReport, estimateBriefUsd } from "./cost-cap";
+import type { HarnessKind } from "./harness";
 import {
 	expectedLensAnswers,
 	type LensAnswer,
@@ -235,7 +236,8 @@ export type HuntTotals = {
 /** Relatório persistido como `hunt-report.json`. */
 export type HuntReport = {
 	version: 1;
-	engine: "maki";
+	/** Harness que executou as sessões. */
+	engine: HarnessKind;
 	model: string;
 	/** Fonte do modelo de intenção usado na revisão. */
 	business?: BusinessSummary["source"];
@@ -254,6 +256,8 @@ export type HuntReport = {
 
 /** Dependências do runner. */
 export type HuntRunnerOptions = {
+	/** Harness das sessões, para o relatório (default: maki). */
+	engine?: HarnessKind;
 	/** Staging da review (briefs/findings). */
 	work: ReviewWorkArea;
 	/** Raiz de leitura dos arquivos da review. */
@@ -318,7 +322,7 @@ export class HuntRunner {
 		const effective = this.options.work.readBusinessSummary();
 		return {
 			version: 1,
-			engine: "maki",
+			engine: this.options.engine ?? "maki",
 			model: this.options.model,
 			business: effective?.source ?? businessSource,
 			businessScore: effective ? businessScore(effective) : undefined,
