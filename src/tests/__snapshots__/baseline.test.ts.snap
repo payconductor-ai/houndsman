@@ -794,7 +794,7 @@ exports[`baseline — artefatos de prepare/finalize gera classification, brief, 
   "headSha": "<sha>",
   "metadata": {
     "version": 1,
-    "coreVersion": "0.28.0",
+    "coreVersion": "0.29.0",
     "configHash": "<fingerprint>",
     "briefsHash": "<fingerprint>",
     "businessHash": "<fingerprint>",
