@@ -20,6 +20,14 @@ import { systemClock } from "../services/clock";
 import type { ReviewWorkArea } from "../storage/work-area";
 import type { VerificationTotals } from "../verification";
 import { type CostCap, type CostCapReport, estimateBriefUsd } from "./cost-cap";
+import {
+	expectedLensAnswers,
+	type LensAnswer,
+	mergeLensAnswers,
+	parseLensAnswers,
+	pendingLensAnswers,
+	renderLensFollowUp,
+} from "./lens-answers";
 import { renderHuntIntentPrompt, renderIntentRetrySuffix } from "./maki-intent-prompt";
 import {
 	renderAdversarialPrompt,
@@ -109,6 +117,8 @@ export type HuntEvent =
 			error?: string;
 	  }
 	| { type: "start"; watchdogId: string }
+	/** Lentes que seguem sem conclusão depois da retomada. */
+	| { type: "lenses"; watchdogId: string; unresolved: string[] }
 	| {
 			type: "retry";
 			watchdogId: string;
@@ -339,7 +349,8 @@ export class HuntRunner {
 				estimates.set(
 					id,
 					estimateBriefUsd({
-						flow: isFlowReviewer(id),
+						flow: isFlowReviewer(id) && id !== GENERAL_WATCHDOG_ID,
+						lenses: brief.match(/^### Lente \d+:/gm)?.length ?? 0,
 						files: briefDomainFiles(brief).length,
 						briefChars: brief.length,
 					}),
@@ -576,7 +587,11 @@ export class HuntRunner {
 
 		const first = await this.executePass(watchdogId, basePrompt, {
 			maxTurns: budgetFor(
-				pass.reconcile ? "reconcile" : isGeneral ? "general" : "base",
+				pass.reconcile
+					? "reconcile"
+					: isGeneral && watchdogId !== GENERAL_WATCHDOG_ID
+						? "general"
+						: "base",
 			),
 			costKey: pass.reconcile ? RECONCILE_BUDGET : watchdogId,
 		});
@@ -604,6 +619,46 @@ export class HuntRunner {
 		const stuck = (resumed.continuation?.pending ?? 0) > 0;
 
 		let report = resumed.report;
+		let lensAnswers = first.lensAnswers;
+		const expectedLenses = expectedLensAnswers(brief);
+		const pendingLenses = pendingLensAnswers(
+			expectedLenses,
+			lensAnswers,
+			report.findings,
+			resolveAt,
+		);
+		const lensKey = `lentes:${watchdogId}`;
+		if (
+			pendingLenses.length > 0 &&
+			!stuck &&
+			accumulated.sessionId &&
+			(await this.fund("lentes sem conclusão", lensKey, 0.01, 1))
+		) {
+			const followUp = await this.executePass(
+				watchdogId,
+				renderLensFollowUp(watchdogId, pendingLenses),
+				{
+					resume: accumulated.sessionId,
+					maxTurns: budgetFor("checklist"),
+					costKey: lensKey,
+				},
+			);
+			mergeMetrics(accumulated, followUp.metrics);
+			attempts += followUp.attempts;
+			if (followUp.ok) {
+				report = mergeReport(report, followUp.report);
+				lensAnswers = mergeLensAnswers(lensAnswers, followUp.lensAnswers);
+			}
+		}
+		const unresolvedLenses = pendingLensAnswers(
+			expectedLenses,
+			lensAnswers,
+			report.findings,
+			resolveAt,
+		);
+		if (unresolvedLenses.length > 0) {
+			this.emit({ type: "lenses", watchdogId, unresolved: unresolvedLenses });
+		}
 		let checks = first.checks;
 		let ruleChecks = first.ruleChecks;
 		let reviewerBusiness = first.reviewerBusiness;
@@ -912,7 +967,7 @@ export class HuntRunner {
 		report = withInferredRule(report);
 		this.options.work.writeFinding(
 			watchdogId,
-			`${JSON.stringify({ ...report, rules: ruleChecks, checks }, null, 2)}\n`,
+			`${JSON.stringify({ ...report, rules: ruleChecks, checks, ...(lensAnswers.length > 0 ? { lenses: lensAnswers } : {}), ...(unresolvedLenses.length > 0 ? { unresolvedLenses } : {}) }, null, 2)}\n`,
 		);
 		const checksCoverage = summarizeChecks(expected, checks, resolveAt);
 		const rulesCoverage = summarizeRuleChecks(expectedRules, ruleChecks, resolveAt);
@@ -1139,6 +1194,7 @@ export class HuntRunner {
 				report,
 				checks: parseReviewChecks(raw),
 				ruleChecks: parseRuleChecks(raw),
+				lensAnswers: parseLensAnswers(raw),
 				// O revisor de fluxo devolve o modelo de intenção no JSON.
 				reviewerBusiness:
 					watchdogId === GENERAL_WATCHDOG_ID
@@ -1336,6 +1392,7 @@ export function mergeChunkResults(
 			report: WatchdogReport;
 			checks: ReviewCheck[];
 			ruleChecks: RuleCheck[];
+			lensAnswers: LensAnswer[];
 			reviewerBusiness?: BusinessSummary;
 			attempts: number;
 			metrics: MakiRunMetrics;

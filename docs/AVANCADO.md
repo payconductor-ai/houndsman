@@ -179,9 +179,18 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
 - **Verificação independente.** Entre a busca e o `finalize`, sessões novas tentam derrubar cada
   achado com citação conferida no código (`hunt.verify`, ligado por padrão; `--no-verify`
   desliga). Sem prova válida o achado fica. `confirmado` exige o chamador e os valores que causam
-  o problema; se as duas sessões discordam, o achado vai para a lista "Sem acordo". Os retirados aparecem no resumo com motivo e prova,
-  e o custo entra no `verification.json`. Descartes anteriores do repositório servem de pista
+  o problema e a resposta a "isso já acontecia antes da PR?" (`origin`); o que já existia sem
+  piorar vira `pre-existente` e vai para "A conferir". A primeira análise é uma chamada só, sem ferramentas, com um
+  dossiê montado sem IA (função citada, versão da base, chamadores e declarações). A sessão
+  com ferramentas abre para contestar retiradas, o que ficou `incerto` e os bloqueantes. O que
+  ela não prova vai para a lista "A conferir", fora da contagem. Os retirados aparecem no
+  resumo com motivo e prova, e o custo por etapa entra no `verification.json` (`totals.passes`). Descartes anteriores do repositório servem de pista
   (`hunt.memory`).
+- **Contratos alterados.** Tabela que ganha unicidade ou coluna obrigatória e enum que muda de
+  membros levam ao brief do `general` quem grava ou depende deles no repositório inteiro,
+  inclusive seeds e scripts que a PR não tocou (sem IA, `core/contract-context.ts`).
+- **Achado sem consequência.** Quem declara não ter impacto ou não pedir ação sai como
+  `sem-impacto-declarado`, com registro no manifesto.
 - **Checklist de intenção e regras no harness.** O padrão é `hunt.checklist: "coverage"`: só cobra
   arquivos não declarados. O modo completo (`--checklist` ou `hunt.checklist: true`) funciona
   assim: cada fluxo/invariante do brief vira item de
@@ -210,6 +219,9 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
   ao chegar perto dela; a sobra paga a retomada, a cobrança de cobertura e a segunda opinião,
   nessa prioridade. Achado que perdeu a segunda sessão de verificação fica na triagem. O resumo
   avisa o que não rodou e o `hunt-report.json` registra em `costCap` o gasto por etapa.
+- **Raciocínio ligado em configuração própria.** O maki vem com o raciocínio desligado e não tem
+  opção de linha de comando para ele. O houndsman grava `<HOUNDSMAN_HOME>/maki-config/maki/init.lua`
+  (nível `medium`) e aponta suas sessões para lá; a configuração pessoal do maki não muda.
 - **Limite de turnos e de verba aplicado pelo houndsman.** O maki aceita `--max-turns`, mas não o
   respeita. O harness acompanha turnos e custo, interrompe a sessão no limite e pede a conclusão
   com o que já foi lido (`core/hunt/turn-guard.ts`). Se faltou arquivo, ele **continua a mesma
@@ -287,7 +299,11 @@ houndsman compare --stability --branch <head>    # N repetições: X/N, churn, f
   (`--refresh-ai-plans` regenera) e `ai-briefs.json`/`enrichAll` têm ordem determinística.
   `golden` com múltiplas runs resume média ± desvio, núcleo estável, churn e duplicidade.
 - Tokens/custo aparecem quando medidos: `hunt-report.json` (harness maki) ou `ai-usage.json`
-  (IA do prepare). No modo skill, o consumo dos subagentes não passa pelo CLI.
+  (IA do prepare). No modo skill, o consumo dos subagentes não passa pelo CLI: o resumo, o
+  `stats` e o painel mostram o custo da preparação e avisam que o agente não foi medido.
+- **Certificado recusado na IA.** Antivírus ou proxy que inspeciona HTTPS faz a conexão falhar de
+  forma intermitente. O CLI repete até 2 vezes e lista os briefs que ficaram sem plano. A
+  correção é definir `NODE_USE_SYSTEM_CA=1` no ambiente, antes de abrir o terminal.
 - Repetir a mesma variante reusa a run, mas **`--full` numa run já finalizada é recusado**:
   re-executar substituiria os achados (e os artefatos) sem histórico. Use um rótulo novo
   (o caminho recomendado para medir estabilidade), `--finalize` para reconsolidar os relatórios
@@ -433,9 +449,49 @@ Revisar só por regra acha padronização — não acha gap de fluxo. Por isso o
    - **subagente** na skill, quando não há chave → `source: "reviewer"`;
    - **pré-passe maki** no `houndsman hunt` (IA embutida) → `source: "reviewer"`;
    - **determinístico** (AST + churn + contexto) como fallback.
-3. O watchdog reservado **`general`** é injetado em todo ciclo, com todos os arquivos
-   alterados, e audita o fluxo ponta a ponta. Ele sempre pode emitir `Lógica:`/`Domínio:`;
-   `blocking` fora de regra exige `scenario` + `evidence` (sem os dois, vira `attention`).
+3. As perguntas de fluxo ficam nos domínios, pelas **lentes**. O watchdog reservado
+   **`general`** vira **revisor de fronteiras** e só roda quando algo sobra entre eles.
+
+### Lentes
+
+Lente é um pré-prompt curto com uma pergunta de fluxo ("o caminho novo faz tudo o que os
+parecidos fazem?"), os passos para investigar, a prova exigida e o que não é achado. As do motor
+estão em `core/lenses/lens.ts` e valem para qualquer projeto.
+
+- **Escolha.** O diff e a AST ligam a lente (gravação de `status`, `catch`, enum alterado, `.sql`…).
+  Com `HOUNDSMAN_TYPE_SAFE_API_KEY`, o Jev sugere até duas por arquivo. Ele só acrescenta: não
+  desliga lente ligada pelo diff e só ocupa vaga livre. `--no-jev` desativa. Sem sinal nenhum, a
+  maior função alterada recebe "caminhos irmãos" e "falha no meio do caminho".
+- **Dono.** Cada lente tem um dono por arquivo: o pedido pelo projeto, depois o domínio afim e, em
+  empate, o mais específico. São até quatro lentes por watchdog. Domínio de testes,
+  desempenho ou estilo só recebe lente a pedido do projeto.
+- **Contexto.** O dono recebe o patch dos arquivos da lente, as funções alteradas inteiras com
+  quem as chama e, para contrato e valor novo, os usos no repositório.
+- **Fronteiras.** O `general` recebe arquivos sem dono, ligações entre domínios que nenhum revisor
+  vê juntos e lentes sem vaga. Se nada disso existe, ele não roda.
+- **Pontos calculados.** Em TypeScript e JavaScript, a AST lista, sem IA, o que só um de dois ramos
+  parecidos faz e as chamadas que uma função deixou de fazer. Cada ponto (`P1`, `P2`…) entra na
+  lente correspondente como pergunta, não como achado. Ficam em `points`, no `lenses.json`.
+- **Resposta.** O revisor responde a cada lente e a cada ponto; `defeito` aponta o achado exato que o
+  registra. O que faltar é cobrado uma vez na mesma sessão; o que sobrar vira aviso e fica em
+  `unresolvedLenses`.
+- **Auditoria.** `lenses.json` guarda lente, dono, arquivos e o que a ligou (`sinal` ou `jev`).
+
+Configuração opcional:
+
+```ts
+defineHoundsmanConfig({
+	// Mesmo `id` de uma lente do motor a substitui; id novo acrescenta.
+	lenses: [minhaLente],
+	watchdogs: {
+		// Prefere estas lentes; `lenses: false` não recebe nenhuma.
+		database: { ...databaseWatchdog, lenses: ["contrato", "concorrencia"] },
+	},
+});
+```
+
+As `rules` e o `reviewFocus` de um watchdog `general` do projeto vão para todo domínio com lentes.
+Fora de regra, `blocking` exige `scenario` + `evidence` (sem os dois, vira `attention`).
 
 ### Documento de requisitos (PRD, spec, RFC)
 
@@ -458,7 +514,7 @@ inventado é descartado. O resultado fica em `requirements.json`.
 | **Limite declarado** | Nunca retira um achado sozinho. O achado fica na triagem com a marca "limite declarado". |
 | **Fora do escopo** | A falta do que ficou de fora não é achado. |
 
-- O `general` recebe todos os itens; o modelo de intenção leva as regras aos demais watchdogs; o
+- O `general` recebe todos os itens (sem ele, o maior domínio); o modelo de intenção leva as regras aos demais watchdogs; o
   verificador recebe só os itens do mesmo assunto de cada achado.
 - Divergência entre código e documento é reportada com os dois lados, porque o documento pode
   estar desatualizado.
@@ -469,9 +525,8 @@ inventado é descartado. O resultado fica em `requirements.json`.
 - Config opcional: `requirementPaths: ["docs/specs"]` facilita o passo 3;
   `ai: { features: { requirements: false } }` desliga.
 
-O `general` não é configurável nem pode ser removido: é parte do fluxo, como o escopo do diff.
-Se o consumidor declarar um watchdog com id `general`, os metadados são mesclados ao piso do
-motor e o `doctor` avisa.
+O papel do `general` é do motor. Se o projeto declarar um watchdog com esse id, as regras e os
+lembretes são somados, mas o nome, a descrição e o escopo não mudam; o `doctor` avisa.
 
 ---
 

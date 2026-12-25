@@ -1155,8 +1155,8 @@ describe("harness — checklist de intenção", () => {
 
 			const report = await runner.run(["general"]);
 			expect(requests).toHaveLength(3);
-			// Passada base: fluxo puro, sem bookkeeping no schema.
-			expect(requests[0].prompt).toContain("Seu produto é **achado**");
+			// Passada base: só achados, sem bookkeeping no schema.
+			expect(requests[0].prompt).toContain("Seu produto é **achado provado**");
 			expect(requests[0].prompt).not.toContain('"checks"');
 			// Bookkeeping: sessão nova, tarefa estreita.
 			expect(requests[1].prompt).toContain("verificador de checklist");

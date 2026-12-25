@@ -9,6 +9,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AiClient } from "../ai/ai-client";
+import { certificateHint } from "../ai/errors";
 import { AiBriefEnricher } from "../ai/features/brief-enricher";
 import { AiBusinessAnalyzer } from "../ai/features/business-analyzer";
 import { AiBusinessSummarizer } from "../ai/features/business-summarizer";
@@ -42,6 +43,7 @@ import {
 	resolveJevConcurrency,
 	resolveMaxFilesPerBrief,
 } from "../config";
+import { buildContractContext, type ContractChange } from "../contract-context";
 import {
 	BRIEF_SNIPPET_FLOOR_RATIO,
 	BRIEF_SNIPPET_MIN_PER_FILE,
@@ -56,6 +58,7 @@ import {
 	GENERAL_REVIEW_MAX_LINES,
 	GENERAL_SKIM_MAX_FILES,
 	HUGE_PR_MAX_FILES_PER_BRIEF,
+	LENS_BRIEF_SNIPPET_CHARS,
 } from "../defaults";
 import type { DiffSource } from "../diff-source";
 import { discoverDocs } from "../doc-discoverer";
@@ -74,6 +77,17 @@ import {
 	JevDetector,
 	serializeCandidates,
 } from "../jev";
+import { scoreLenses } from "../lenses/lens-jev";
+import {
+	buildLensEvidence,
+	lensPlanMessage,
+	mergeLenses,
+	type ProjectFlow,
+	planLenses,
+	type ReviewLenses,
+	serializeLensPlan,
+} from "../lenses/lens-plan";
+import { buildReviewPoints, type ReviewPoint } from "../lenses/review-points";
 import {
 	BUSINESS_BRIEF_FILE,
 	BUSINESS_SUMMARY_FILE,
@@ -111,6 +125,7 @@ import {
 import { writeRunStatus } from "../run-status";
 import { systemClock } from "../services/clock";
 import { FileClassifier } from "../services/file-classifier";
+import { SOURCE_PATHSPECS } from "../services/git-repository";
 import { buildTechnicalSummary, type TechnicalSummary } from "../technical-summary";
 import type {
 	ChurnMap,
@@ -349,9 +364,25 @@ export function briefSnippets(
 	id: string,
 	selection: Pick<BriefSelection, "selected" | "skim" | "sliced">,
 	patch: ReadonlyMap<string, string> | undefined,
+	/** Arquivos das lentes do domínio: vêm primeiro e sem o corte curto por arquivo. */
+	lensFiles: readonly string[] = [],
 ): { file: string; snippet: string }[] {
 	const isGeneral =
 		id === GENERAL_WATCHDOG_ID || id.startsWith(`${GENERAL_WATCHDOG_ID}.`);
+	if (!isGeneral && lensFiles.length > 0) {
+		const own = new Set(lensFiles);
+		return buildBriefSnippets(
+			[
+				...selection.selected.filter((file) => own.has(file)),
+				...selection.selected.filter((file) => !own.has(file)),
+			],
+			patch,
+			{
+				total: LENS_BRIEF_SNIPPET_CHARS,
+				perFile: GENERAL_BRIEF_SNIPPET_CHARS_PER_FILE,
+			},
+		);
+	}
 	return buildBriefSnippets(
 		selection.selected,
 		patch,
@@ -415,13 +446,15 @@ export function skimFiles(
 	});
 }
 
-/** Churn total (linhas alteradas) da PR. */ function changedLines(
+/** Linhas alteradas nos arquivos informados. */
+function changedLines(
 	classification: Pick<ClassificationResult, "churn">,
+	files: readonly string[],
 ): number {
-	return Object.values(classification.churn).reduce(
-		(sum, item) => sum + (item?.additions ?? 0) + (item?.deletions ?? 0),
-		0,
-	);
+	return files.reduce((sum, file) => {
+		const churn = classification.churn[file];
+		return sum + (churn?.additions ?? 0) + (churn?.deletions ?? 0);
+	}, 0);
 }
 
 /**
@@ -434,10 +467,10 @@ export function skimFiles(
 export function shouldSliceGeneral(
 	classification: Pick<ClassificationResult, "watchdogs" | "churn">,
 ): boolean {
-	const files = (classification.watchdogs[GENERAL_WATCHDOG_ID] ?? []).length;
+	const files = classification.watchdogs[GENERAL_WATCHDOG_ID] ?? [];
 	return (
-		files > GENERAL_FLOW_MIN_FILES ||
-		changedLines(classification) >= GENERAL_FLOW_MIN_LINES
+		files.length > GENERAL_FLOW_MIN_FILES ||
+		changedLines(classification, files) >= GENERAL_FLOW_MIN_LINES
 	);
 }
 
@@ -539,6 +572,53 @@ function summarizeFailures(
 	return [...byFeature].map(([feature, error]) => `${feature} (${error})`).join("; ");
 }
 
+/** Briefs que saíram sem o plano de IA porque a chamada falhou, e como resolver. */
+function missingPlansMessage(
+	failures: readonly { feature: string; error: string }[],
+	planned: ReadonlyMap<string, unknown>,
+): string[] {
+	const ids = [
+		...new Set(
+			failures
+				.filter((failure) => failure.feature.startsWith("brief:"))
+				.map((failure) => failure.feature.slice("brief:".length)),
+		),
+	].filter((id) => !planned.has(id));
+	const hint = failures
+		.map((failure) => certificateHint(failure.error))
+		.find((value) => value !== undefined);
+	return [
+		...(ids.length > 0
+			? [
+					`⚠️ Sem plano de IA: ${ids.join(", ")}. A revisão desses briefs segue só com as regras.`,
+				]
+			: []),
+		...(hint ? [`⚠️ Certificado recusado: ${hint}.`] : []),
+	];
+}
+
+/** Trecho de funções inteiras no brief de domínio; o revisor de fronteiras usa o padrão. */
+const LENS_FLOW_CHARS = 24_000;
+
+/** Lentes que precisam da lista de usos dos contratos alterados. */
+const CONTRACT_LENSES = new Set(["contrato", "valor-novo"]);
+
+/** Regras e lembretes que o projeto escreveu para o revisor de fluxo. */
+function projectFlowOf(config: HoundsmanConfig): ProjectFlow | undefined {
+	const own = config.watchdogs[GENERAL_WATCHDOG_ID];
+	return own ? { rules: own.rules, notes: own.reviewFocus ?? [] } : undefined;
+}
+
+/** Quem confere o documento de requisitos: o de fronteiras ou, sem ele, o maior domínio. */
+function requirementsOwner(
+	classification: Pick<ClassificationResult, "watchdogs">,
+): string | undefined {
+	if (classification.watchdogs[GENERAL_WATCHDOG_ID]) return GENERAL_WATCHDOG_ID;
+	return Object.entries(classification.watchdogs).sort(
+		([a, x], [b, y]) => (y?.length ?? 0) - (x?.length ?? 0) || a.localeCompare(b),
+	)[0]?.[0];
+}
+
 function discoveryMessages(
 	activeIds: string[],
 	classification: ClassificationResult,
@@ -547,7 +627,7 @@ function discoveryMessages(
 	const hasGeneral = activeIds.includes(GENERAL_WATCHDOG_ID);
 	const domains = activeIds.filter((id) => id !== GENERAL_WATCHDOG_ID).length;
 	const label = hasGeneral
-		? `${domains} watchdog(s) de domínio + revisor general`
+		? `${domains} watchdog(s) de domínio + revisor de fronteiras`
 		: `${domains} watchdog(s)`;
 	const messages = [
 		`Discovery: ${label}, ${Object.keys(classification.files).length} arquivo(s) revisável(is), ${classification.excluded.length} excluído(s), ${classification.deleted.length} deletado(s).`,
@@ -698,6 +778,11 @@ function requirementsMessage(file: RequirementsFile): string[] {
 export class PreparePipeline {
 	private readonly artifacts: RunArtifacts;
 	/** Documento de requisitos desta run (preenchido antes da intenção). */
+	/** Lentes por watchdog e o trabalho do revisor de fronteiras. */
+	private lenses?: ReviewLenses;
+	/** Contratos alterados na PR inteira; cada brief recebe só os seus. */
+	private contracts: ContractChange[] = [];
+	private points: ReviewPoint[] = [];
 	private requirements: RequirementsFile | null = null;
 
 	constructor(
@@ -807,22 +892,6 @@ export class PreparePipeline {
 		});
 
 		await this.applyAiClassification(classification);
-		// Revisor de lógica obrigatório: recebe todos os arquivos alterados,
-		// inclusive os não classificados. Id reservado — não é configurável.
-		if (Object.keys(classification.files).length > 0) {
-			const files = Object.keys(classification.files).filter(
-				(file) => classification.files[file]?.status !== "deleted",
-			);
-			if (files.length > 0) {
-				classification.watchdogs[GENERAL_WATCHDOG_ID] = files;
-				classification.stats[GENERAL_WATCHDOG_ID] = files.length;
-			}
-		}
-		ctx.storage.writeArtifact(ctx.review.id, {
-			name: "classification.json",
-			kind: "classification",
-			content: `${JSON.stringify(classification, null, 2)}\n`,
-		});
 
 		const astAnalyses = scope.ast;
 		const astImpact =
@@ -856,6 +925,32 @@ export class PreparePipeline {
 				});
 			}
 		}
+
+		// Perguntas de fluxo por domínio. O `general` (id reservado) fica com o que
+		// nenhum domínio cobre: arquivo sem dono, ligação entre domínios e lente sem vaga.
+		if (astAnalyses && ast?.enabled) {
+			this.points = buildReviewPoints(
+				await ast.pointSources(astAnalyses, patch, scope.astBase),
+			);
+		}
+		this.lenses = await this.resolveLenses(
+			classification,
+			patch,
+			astAnalyses,
+			astImpact,
+		);
+		if (this.lenses.boundaryFiles.length > 0) {
+			const files = [...this.lenses.boundaryFiles];
+			classification.watchdogs[GENERAL_WATCHDOG_ID] = files;
+			classification.stats[GENERAL_WATCHDOG_ID] = files.length;
+		}
+		const lensMessage = lensPlanMessage(this.lenses);
+		if (lensMessage) messages.push(lensMessage);
+		ctx.storage.writeArtifact(ctx.review.id, {
+			name: "classification.json",
+			kind: "classification",
+			content: `${JSON.stringify(classification, null, 2)}\n`,
+		});
 
 		const jevWillRun = Boolean(
 			(ai && !opts.noAi && new AiPreAnalyzer(ai).enabled) ||
@@ -1165,6 +1260,7 @@ export class PreparePipeline {
 					? `IA: ${usage.calls}/${ai.recorder.attempts} chamada(s) ok, ${usage.totalTokens} token(s), ${notes.join(", ")}.`
 					: `IA: ${usage.calls} chamada(s), ${usage.totalTokens} token(s).`,
 			);
+			messages.push(...missingPlansMessage(ai.recorder.failures, aiPlans));
 			ai.recorder.write(ctx.storage, ctx.review.id);
 		} else {
 			ctx.storage.deleteArtifact(ctx.review.id, "ai-usage.json");
@@ -1362,6 +1458,12 @@ export class PreparePipeline {
 	}): void {
 		const { ctx } = this;
 		const work = ctx.work;
+		const isGeneral = args.def.id === GENERAL_WATCHDOG_ID;
+		const assigned =
+			(isGeneral ? this.lenses?.boundary : this.lenses?.byWatchdog.get(args.id)) ??
+			[];
+		const lensFiles = [...new Set(assigned.flatMap(({ files }) => files))];
+		const isFlow = isGeneral || assigned.length > 0;
 		const astFiles: AstFileBrief[] = args.files.flatMap((file) => {
 			const analysis = args.astAnalyses?.get(file);
 			if (!analysis?.delta) return [];
@@ -1410,19 +1512,31 @@ export class PreparePipeline {
 			propagationGaps,
 			// Todos os watchdogs recebem o diff: sem ele o subagente relê o arquivo
 			// inteiro só para enxergar as linhas alteradas. O `general` vê mais.
-			snippets: briefSnippets(args.id, args.selection, args.patch),
-			flow:
-				args.def.id === GENERAL_WATCHDOG_ID
-					? buildFlowContext({
-							files: args.files,
-							analyses: args.astAnalyses,
-							impact: args.astImpact,
-							readFile: ctx.files.cachedReader(),
-						})
-					: undefined,
+			snippets: briefSnippets(args.id, args.selection, args.patch, lensFiles),
+			flow: isFlow
+				? buildFlowContext({
+						files: isGeneral ? args.files : lensFiles,
+						analyses: args.astAnalyses,
+						impact: args.astImpact,
+						readFile: ctx.files.cachedReader(),
+						maxChars: isGeneral ? undefined : LENS_FLOW_CHARS,
+					})
+				: undefined,
+			contracts: this.contracts.filter(
+				({ file }) =>
+					(isGeneral && args.files.includes(file)) ||
+					assigned.some(
+						({ lens, files }) =>
+							CONTRACT_LENSES.has(lens.id) && files.includes(file),
+					),
+			),
+			lenses: assigned,
+			points: this.points,
+			projectFlow: isFlow ? projectFlowOf(this.config) : undefined,
+			domainLinks: args.id === GENERAL_WATCHDOG_ID ? this.lenses?.links : undefined,
 			changedScope: args.classification.changedScope,
 			requirements:
-				args.def.id === GENERAL_WATCHDOG_ID
+				args.def.id === requirementsOwner(args.classification)
 					? this.requirements?.items
 					: undefined,
 		});
@@ -1536,6 +1650,70 @@ export class PreparePipeline {
 			kind: "brief",
 			content,
 		});
+	}
+
+	/** Lentes da PR: sinais do diff, mais o Jev onde nenhum sinal apareceu. */
+	private async resolveLenses(
+		classification: RunClassification,
+		patch: ReadonlyMap<string, string>,
+		analyses?: ReadonlyMap<string, AstAnalysis>,
+		impact?: AstImpact,
+	): Promise<ReviewLenses> {
+		const { ctx, config, opts } = this;
+		const files = Object.keys(classification.files).filter(
+			(file) => classification.files[file]?.status !== "deleted",
+		);
+		const diffOf = (file: string): string => patch.get(file) ?? "";
+		this.contracts = buildContractContext({
+			files,
+			changedFiles: new Set(Object.keys(classification.files)),
+			analyses,
+			diffOf,
+			search: (names) => ctx.git.searchWords(opts.head, names, SOURCE_PATHSPECS),
+		});
+		const evidence = buildLensEvidence({
+			files,
+			diffOf,
+			analyses,
+			points: this.points,
+			contractFiles: new Set(
+				this.contracts.flatMap(({ file, uses }) =>
+					uses.length > 0 ? [file] : [],
+				),
+			),
+		});
+		const watchdogs = Object.fromEntries(
+			Object.entries(classification.watchdogs).flatMap(([id, owned]) => {
+				const def = findWatchdog(config, id);
+				if (!def || id === GENERAL_WATCHDOG_ID) return [];
+				return [[id, { files: owned, about: def.name, lenses: def.lenses }]];
+			}),
+		);
+		const lenses = mergeLenses(config.lenses);
+		const client = new JevClient();
+		const scores =
+			!opts.noJev && client.isConfigured()
+				? await scoreLenses({
+						client,
+						evidence,
+						lenses,
+						concurrency: resolveJevConcurrency(config),
+					})
+				: undefined;
+		const plan = planLenses({
+			evidence,
+			watchdogs,
+			lenses,
+			scores,
+			impact,
+			hasDeleted: classification.deleted.length > 0,
+		});
+		ctx.storage.writeArtifact(ctx.review.id, {
+			name: "lenses.json",
+			kind: "classification",
+			content: `${JSON.stringify({ ...serializeLensPlan(plan), points: this.points }, null, 2)}\n`,
+		});
+		return plan;
 	}
 
 	/**

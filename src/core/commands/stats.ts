@@ -87,7 +87,7 @@ function fillPreparationCost(storage: StorageProvider, runs: readonly RunRecord[
 		if (!other || run.finishedAt > other.finishedAt) latest.set(run.reviewId, run);
 	}
 	for (const run of latest.values()) {
-		if (run.costUsd === undefined || run.preparationCostUsd !== undefined) continue;
+		if (run.preparationCostUsd !== undefined) continue;
 		try {
 			const usage = JSON.parse(
 				storage.readArtifact(run.reviewId, "ai-usage.json")?.content ?? "null",
@@ -202,6 +202,13 @@ export function formatRate(tally: Tally): string {
 	);
 }
 
+/** Revisão feita por agente: o houndsman só mede a preparação. */
+function costCell(row: { costUsd?: number; preparationCostUsd?: number }): string {
+	return row.costUsd === undefined && row.preparationCostUsd !== undefined
+		? `${usd(row.preparationCostUsd, 3)} (só preparação)`
+		: usd(row.costUsd, 2);
+}
+
 function usd(value: number | undefined, digits: number): string {
 	return value === undefined ? "sem dado" : `$${value.toFixed(digits)}`;
 }
@@ -256,7 +263,7 @@ export function renderStats(stats: StatsPayload): string {
 			(row) =>
 				`| ${row.repo} ${row.label}${row.variantOnly ? ` (só variante ${row.variant})` : ""} | ` +
 				`${row.total} | ${row.accepted} | ${row.ignored} | ${row.pending} | ${formatRate(row)} | ` +
-				`${row.removed} | ${row.changedLines ?? "sem dado"} | ${usd(row.costUsd, 2)} | ` +
+				`${row.removed} | ${row.changedLines ?? "sem dado"} | ${costCell(row)} | ` +
 				`${usd(row.costPerKLine, 3)} | ${formatVariation(variations.get(row.key))} | ${row.version ?? "sem dado"} |`,
 		),
 	];

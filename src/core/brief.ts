@@ -13,7 +13,9 @@ import {
 	renderFactsSection,
 } from "./business-summary";
 import { formatRanges, formatSymbols } from "./changed-scope";
+import { renderContractContext } from "./contract-context";
 import type { FlowContext } from "./flow-context";
+import { renderLensSection, renderLinksSection } from "./lenses/lens-plan";
 import { type RequirementItem, renderRequirementsSection } from "./requirements";
 import {
 	type Rule,
@@ -37,7 +39,7 @@ export const PROCEDURE: readonly string[] = [
 	"2. **SCOPE** — os *Trechos alterados (diff)* já estão no brief: **não releia o arquivo inteiro** para vê-los. Trecho com o marcador `… [trecho truncado]` pode ser aberto, uma vez, para o restante.",
 	"3. **TRACE** — siga cada símbolo alterado até seus chamadores, adapters e tipos compartilhados **dentro do seu domínio** (use os importadores do AST), **dentro do orçamento de exploração** (seção acima). Priorize os arquivos de maior churn.",
 	"4. **GREP** — use as regras críticas/anti-padrões como heurística para localizar violações nas faixas alteradas, **dentro do orçamento**. Pare quando tiver a prova: repetir busca não aumenta certeza.",
-	"5. **PROVE** — para cada suspeita, descreva gatilho → comportamento observado → invariante/regra violada. Sem prova, não é achado. Trecho com o marcador de truncamento só sustenta achado depois de abrir o arquivo para ver o restante. Afirmação de ausência (“não existe X”) exige a busca/trecho que a comprova; “o filtro nunca casa” exige o valor gravado no caminho de criação.",
+	"5. **PROVE** — para cada suspeita, descreva gatilho → comportamento observado → invariante/regra violada. Sem prova, não é achado; fora de regra do projeto, sem gatilho (quem chama e com quais valores) e sem impacto observável também não. Se a sua conclusão for “sem impacto” ou “nenhuma ação”, ou se o mesmo resultado errado já acontecia antes desta PR, não reporte. Trecho com o marcador de truncamento só sustenta achado depois de abrir o arquivo para ver o restante. Afirmação de ausência (“não existe X”) exige a busca/trecho que a comprova; “o filtro nunca casa” exige o valor gravado no caminho de criação.",
 	'6. **CONCLUDE** — grave o JSON no caminho de output. `reviewedFiles` é um subconjunto de `## Arquivos do seu domínio` ∪ `## Arquivos para passar os olhos` (só o que você revisou; **não** liste chamadores/importadores nem arquivos de outros domínios) e o que ficou de fora entra em `skipped` ("budget", "truncated" ou "fora do fluxo"); **acima de ~20% do escopo** o harness sinaliza cobertura frágil e pede uma passada de reconsideração. Máximo de 20 achados: priorize severidade e **uma entrada por (arquivo, regra)** — a mesma regra violada em vários trechos do mesmo arquivo é UM achado (`line` = primeira ocorrência; as demais vão na `message`). `line` dentro das faixas alteradas. Sem achados → `"findings": []` (arquivo obrigatório). Não escreva markdown livre.',
 ];
 
@@ -55,6 +57,8 @@ export const PROCEDURE: readonly string[] = [
 const EXPLORATION_BUDGET = {
 	general: { reads: 24, searches: 24, maxReads: 40, filesPerRead: 1 },
 	domain: { reads: 6, searches: 6, maxReads: 14, filesPerRead: 2 },
+	/** Domínio com lentes: segue chamadores e caminhos parecidos, não só o diff. */
+	lenses: { reads: 14, searches: 14, maxReads: 24, filesPerRead: 2 },
 } as const;
 
 /** Teto de leituras para o domínio (cresce com o nº de arquivos, até o máximo). */
@@ -70,7 +74,11 @@ function readsFor(
 function explorationSection(args: WatchdogRenderArgs): string[] {
 	// Grupo do `general` continua sendo revisão de fluxo: mesmo orçamento.
 	const isGeneralLike = args.watchdogId === GENERAL_WATCHDOG_ID || Boolean(args.chunk);
-	const budget = isGeneralLike ? EXPLORATION_BUDGET.general : EXPLORATION_BUDGET.domain;
+	const budget = isGeneralLike
+		? EXPLORATION_BUDGET.general
+		: args.lenses?.length
+			? EXPLORATION_BUDGET.lenses
+			: EXPLORATION_BUDGET.domain;
 	const reads = readsFor(budget, args.files.length);
 	return [
 		"## Orçamento de exploração",
@@ -748,6 +756,8 @@ export function defaultRenderBrief(
 	lines.push(...renderRequirementsSection(args.requirements));
 	lines.push(...snippetsSection(args));
 	lines.push(...flowSection(args.flow));
+	lines.push(...renderContractContext(args.contracts ?? []));
+	lines.push(...renderLinksSection(args.domainLinks));
 	lines.push(...propagationSection(args));
 	lines.push(...propagationGapSection(args));
 	lines.push(...aiPlanSection(args));
@@ -761,6 +771,14 @@ export function defaultRenderBrief(
 			.sort((a, b) => severityRank(a.severity) - severityRank(b.severity))
 			.map((rule, index) => ruleItem(rule, index + 1)),
 		"",
+	);
+	lines.push(
+		...renderLensSection(
+			args.lenses,
+			// O revisor de fronteiras já recebe essas regras como suas.
+			args.watchdogId === GENERAL_WATCHDOG_ID ? undefined : args.projectFlow,
+			args.points,
+		),
 	);
 	lines.push("## Como declarar a severidade", "", ...SEVERITY_GUIDE, "");
 	lines.push(

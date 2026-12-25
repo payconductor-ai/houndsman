@@ -35,6 +35,54 @@ export function errorMessage(error: unknown): string {
 	return String(error);
 }
 
+const CERTIFICATE = /certificate|CERT_|UNABLE_TO_(?:GET|VERIFY)/i;
+const CONNECTION =
+	/ECONNRESET|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN|socket (?:hang up|connection was closed)|unable to connect|fetch failed/i;
+
+/** Textos e códigos do erro e das suas causas. */
+function traceOf(error: unknown): string {
+	const parts: string[] = [];
+	let current = error;
+	for (let depth = 0; current && depth < 8; depth++) {
+		const { message, code, cause } = current as {
+			message?: unknown;
+			code?: unknown;
+			cause?: unknown;
+		};
+		parts.push(String(code ?? ""), String(message ?? ""));
+		current = cause;
+	}
+	return parts.join(" ");
+}
+
+/** Limite de chamadas simultâneas ou por minuto: esperar resolve. */
+export function isRateLimitError(error: unknown): boolean {
+	return /too many requests|rate.?limit|\b429\b/i.test(traceOf(error));
+}
+
+/** Conta sem saldo: nenhuma nova tentativa vai funcionar. */
+export function isBalanceError(message: string): boolean {
+	return /insufficient balance|insufficient_quota|\b402\b/i.test(message);
+}
+
+/** `true` quando a conexão nem chegou ao provider: repetir não gasta tokens. */
+export function isConnectionError(error: unknown): boolean {
+	const trace = traceOf(error);
+	return CERTIFICATE.test(trace) || CONNECTION.test(trace);
+}
+
+/**
+ * Como resolver uma recusa de certificado; `undefined` para outros erros.
+ *
+ * Antivírus que inspeciona HTTPS assina a conexão com uma raiz que só existe na loja
+ * do sistema, e o Bun só a consulta com esta variável definida antes de iniciar.
+ */
+export function certificateHint(message: string): string | undefined {
+	return CERTIFICATE.test(message)
+		? "a conexão é inspecionada por antivírus ou proxy: defina `NODE_USE_SYSTEM_CA=1` no ambiente"
+		: undefined;
+}
+
 /** Teto do detalhe persistido (uma linha do `ai-usage.json`). */
 const DETAIL_LIMIT = 600;
 

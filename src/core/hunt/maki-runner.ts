@@ -9,6 +9,7 @@
 
 import type { ModelPrice } from "../ai/pricing";
 import { balancedObjects, extractJsonObject, tryParseJson } from "../json-recovery";
+import { makiConfigEnv } from "./maki-config";
 import { TurnGuard } from "./turn-guard";
 
 export { extractJsonObject };
@@ -52,6 +53,8 @@ export type MakiRunRequest = {
 	maxCostUsd?: number;
 	/** Reserva do teto de custo usada por esta sessão. */
 	costKey?: string;
+	/** Tarefa simples: a chamada direta dispensa o raciocínio do modelo. */
+	isSimple?: boolean;
 	/** Timeout do processo (ms). */
 	timeoutMs: number;
 };
@@ -221,7 +224,11 @@ export class SpawnMakiRunner implements MakiProcessRunner {
 				],
 				{
 					cwd: request.cwd,
-					env: { ...process.env, [request.apiKeyEnv]: request.apiKey },
+					env: {
+						...process.env,
+						...makiConfigEnv(),
+						[request.apiKeyEnv]: request.apiKey,
+					},
 					stdin: "pipe",
 					stdout: "pipe",
 					stderr: "pipe",

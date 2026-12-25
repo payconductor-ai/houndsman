@@ -789,6 +789,7 @@ export type VariantGroup = {
 		version?: string;
 		model?: string;
 		costUsd?: number;
+		preparationCostUsd?: number;
 		sameCommit: boolean;
 	})[];
 };
@@ -824,6 +825,7 @@ export function buildVariants(
 					version: run.coreVersion,
 					model: run.model,
 					costUsd: totalCostOf(run),
+					preparationCostUsd: run.preparationCostUsd,
 					sameCommit: run.headSha === chosen[0]?.headSha,
 					...tallyOf((byRun.get(run.id) ?? []).filter(counts)),
 				})),

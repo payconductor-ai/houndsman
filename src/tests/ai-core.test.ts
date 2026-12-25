@@ -11,7 +11,7 @@ import {
 	formatSdkWarning,
 	formatSdkWarnings,
 } from "../core/ai/ai-sdk-model-provider";
-import { errorDetail } from "../core/ai/errors";
+import { certificateHint, errorDetail } from "../core/ai/errors";
 import { temperatureApplies } from "../core/ai/provider-capabilities";
 import { defineHoundsmanConfig } from "../core/config";
 import { DEFAULT_AI_MODEL } from "../core/defaults";
@@ -52,6 +52,27 @@ describe("AiClient", () => {
 		if (result.ok) expect(result.output.ok).toBe(true);
 		expect(client.recorder.total.calls).toBe(1);
 		expect(provider.calls).toBe(1);
+	});
+
+	test("erro de conexão é repetido; credencial inválida não", async () => {
+		const run = async (failures: number, message: string) => {
+			let calls = 0;
+			const provider = new FakeModelProvider(() => {
+				if (calls++ < failures) throw new Error(message);
+				return { ok: true };
+			});
+			const result = await new AiClient({ project, provider }).generateObject("x", {
+				prompt: "oi",
+				outputSchema: z.object({ ok: z.boolean() }),
+			});
+			return { ok: result.ok, calls };
+		};
+		const certificate = "unable to get local issuer certificate";
+		expect(await run(1, certificate)).toEqual({ ok: true, calls: 2 });
+		expect(await run(9, certificate)).toEqual({ ok: false, calls: 3 });
+		expect((await run(9, "401 invalid api key")).calls).toBe(1);
+		expect(certificateHint(certificate)).toContain("NODE_USE_SYSTEM_CA=1");
+		expect(certificateHint("401 invalid api key")).toBeUndefined();
 	});
 
 	test("budget estourado vira fail-open sem chamar o provider", async () => {

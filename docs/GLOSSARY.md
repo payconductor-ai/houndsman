@@ -29,7 +29,8 @@ Leitura das tabelas: **Termo** → **o que significa aqui** → **onde vive / ap
 | **budget de IA** | Teto de chamadas/tokens por review; ao estourar, a feature de IA desiste (fail-open). | `src/core/ai/usage-budget.ts` |
 | **fallback (watchdog)** | Watchdog de último recurso (`fallback: true`) que só assume arquivos sem outro dono; `classify` é ignorado. | `src/core/file-classifier.ts` |
 | **finding emergente** | Achado de lógica/domínio fora das regras explícitas. O watchdog `general` sempre pode emitir; os demais, só com `allowEmergentFindings`. Prefixos `Lógica:`/`Domínio:`, com `scenario` + `evidence` para `blocking`. | `src/core/report-builder.ts` |
-| **`general` (revisor de fluxo)** | Watchdog **embutido e obrigatório** (id reservado): recebe todos os arquivos alterados, reconstrói a intenção e audita o fluxo ponta a ponta. Não é configurável. | `src/core/builtins.ts` |
+| **lente** | Pergunta de fluxo com prova exigida, ligada pelo diff e entregue a um único watchdog. | `src/core/lenses/` |
+| **`general` (revisor de fronteiras)** | Watchdog **embutido** (id reservado): arquivos sem dono, ligações entre domínios e lentes sem vaga. Não roda quando nada sobra. | `src/core/builtins.ts` |
 | **intenção (`business-summary.json`)** | Modelo do que a PR **deve** entregar (`intent`, `flows`, `invariants`, `contracts`, `states`). Fonte: IA no prepare, subagente na skill ou pré-passe maki; fallback determinístico. | `src/core/business-summary.ts` |
 | **`business-brief.md`** | Instruções do passo de intenção — executado por subagente (skill sem chave) ou pelo pré-passe maki. | `src/core/business-summary.ts` |
 | **logger** | Instância única de saída do CLI (cores, spinner, progresso), em `core/logging`; módulos de negócio do core não logam. | `src/core/logging/` |
@@ -42,7 +43,7 @@ Leitura das tabelas: **Termo** → **o que significa aqui** → **onde vive / ap
 | --- | --- | --- |
 | **Passo 0 — contexto** | Coleta a PR via `gh` e resume objetivo/motivação/alterações. Opcional (falha-aberto). | `houndsman context` → `context.json`, `context-brief.md`, `context-summary.json` |
 | **Passo 1 — preparar** | Classifica o diff, coleta o churn, roda o AST/Jev e grava **briefs** + o modelo de intenção. | `houndsman` → `classification.json`, `ast-summary.json`, `ast-impact.json`, `candidates.json`, `business-summary.json`, `business-brief.md`, `briefs/`, `manifest.json` |
-| **Passo 2 — revisar** | N+1 subagentes (em **ondas**) executam os briefs — incluindo o `general` — e gravam os achados. | `findings/<watchdog>.json` |
+| **Passo 2 — revisar** | um subagente por brief (em **ondas**) executam os briefs — incluindo o `general`, se houver — e gravam os achados. | `findings/<watchdog>.json` |
 | **Passo 3 — finalizar** | Valida, deduplica e grava a triagem + o resumo final. | `houndsman --finalize` → `review-resume.md` |
 | **Passo 1.5** | Apelido do Jev dentro do Passo 1. | `candidates.json` |
 

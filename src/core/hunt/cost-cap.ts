@@ -46,11 +46,13 @@ export function estimateBriefUsd(input: {
 	flow: boolean;
 	files: number;
 	briefChars: number;
+	/** Lentes do brief: cada uma pede seguir chamadores e caminhos parecidos. */
+	lenses?: number;
 }): number {
 	const prompt = (input.briefChars / 4) * 0.000_000_15;
 	return input.flow
 		? 0.02 + prompt + 0.0014 * Math.min(input.files, 25)
-		: 0.005 + prompt + 0.0009 * input.files;
+		: 0.005 + prompt + 0.0009 * input.files + 0.003 * (input.lenses ?? 0);
 }
 
 /** Registro gravado no `hunt-report.json`. */
@@ -252,6 +254,25 @@ type ReportShape = {
 	costCap?: Partial<CostCapReport>;
 	watchdogs?: { continuation?: { pending?: number } }[];
 } | null;
+
+/**
+ * Custo da revisão em uma linha. Quando quem revisou foi um agente, só a preparação
+ * passa pelo houndsman: o gasto do agente fica declarado como não medido.
+ */
+export function costSummary(
+	huntReport: unknown,
+	preparationUsd: number | undefined,
+): string {
+	const usd = (value: number): string => `US$ ${value.toFixed(3)}`;
+	const cap = (huntReport as ReportShape)?.costCap;
+	const preparation = cap?.preparationUsd ?? preparationUsd;
+	const prepared = `preparação ${preparation === undefined ? "sem preço conhecido" : usd(preparation)}`;
+	if (!cap) return `${prepared}; revisão feita por agente, custo não medido`;
+	return (
+		`${usd(cap.spentUsd ?? 0)} (${prepared}, busca ${usd(cap.searchUsd ?? 0)}, ` +
+		`verificação ${usd(cap.verificationUsd ?? 0)})`
+	);
+}
 
 /** Aviso do resumo; `null` quando nada foi cortado. */
 export function costCapNote(huntReport: unknown): string | null {

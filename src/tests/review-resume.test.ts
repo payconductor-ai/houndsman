@@ -265,13 +265,13 @@ describe("summarizeDomains", () => {
 	});
 });
 
-test("sem acordo fica em seção própria e não muda o veredito", () => {
+test("não provado fica em seção própria e não muda o veredito", () => {
 	const md = renderReviewResume({
 		branch: "feat/x",
 		date: "2026-01-01",
 		classification: { files: {}, watchdogs: {} },
 		findings: [],
-		disputed: [
+		unproven: [
 			{
 				rule: "Lógica: valor",
 				severity: "attention",
@@ -283,7 +283,7 @@ test("sem acordo fica em seção própria e não muda o veredito", () => {
 			},
 		],
 	});
-	expect(md).toContain("## Sem acordo (1)");
+	expect(md).toContain("## A conferir (1)");
 	expect(md).toContain("`src/a.ts:3` — valor errado");
 	expect(md).toContain("0 bloqueantes · 0 atenção");
 	expect(md).toContain("✅ Aprovado");

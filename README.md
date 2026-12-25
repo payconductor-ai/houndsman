@@ -16,8 +16,8 @@ agente especialista por domínio que audita o diff · **review/revisão** = o pr
 overflow, churn, candidato…) está em [`docs/GLOSSARY.md`](docs/GLOSSARY.md).
 
 > Toda revisão tem duas etapas fixas: um **modelo de intenção** da PR
-> (`business-summary.json`) e o revisor de fluxo **`general`**. Nenhum dos dois é
-> configurável — o primeiro enriquece os briefs; o segundo procura gaps de lógica/domínio,
+> (`business-summary.json`) e as **lentes** de fluxo dos domínios (o **`general`** cuida das fronteiras).
+> Nenhum dos dois pode ser desligado — o primeiro enriquece os briefs; o segundo procura gaps de lógica/domínio,
 > não só violações de regra.
 
 ---

@@ -2,9 +2,8 @@
  * Watchdogs embutidos do motor.
  *
  * Diferente dos watchdogs do consumidor, estes existem por padrão e não podem
- * ser desligados: são parte do fluxo de revisão. O `general` audita a lógica e o
- * domínio do diff inteiro (visão de fluxo, não de arquivo), usando o modelo de
- * intenção (`business-summary.json`) como contrato esperado.
+ * ser desligados: são parte do fluxo de revisão. As perguntas de fluxo ficam nos
+ * domínios, pelas lentes (`lenses/`); o `general` cuida do que sobra entre eles.
  */
 
 import { defineWatchdog, type WatchdogDefinition } from "./types";
@@ -13,9 +12,8 @@ import { defineWatchdog, type WatchdogDefinition } from "./types";
 export const GENERAL_WATCHDOG_ID = "general";
 
 /**
- * Revisor de fluxo: recebe todos os arquivos alterados e procura gaps de
- * negócio (fluxo incompleto, capacidade não honrada, credencial divergente,
- * estado sem tratamento, identificador trocado, idempotência ausente).
+ * Revisor de fronteiras: ligações entre domínios, arquivos sem dono e lentes sem vaga.
+ * Não roda quando nada disso existe na PR.
  *
  * As regras são o **piso**; findings fora delas usam `Lógica:`/`Domínio:`
  * (`allowEmergentFindings`). Severidade `blocking` só é aceita com cenário +
@@ -23,28 +21,20 @@ export const GENERAL_WATCHDOG_ID = "general";
  */
 export const generalWatchdog: WatchdogDefinition = defineWatchdog({
 	id: GENERAL_WATCHDOG_ID,
-	name: "Lógica e domínio (fluxo)",
+	name: "Fronteiras entre domínios",
 	description:
-		"Audita o fluxo alterado ponta a ponta: intenção, invariantes, estados, capacidades e credenciais.",
-	scope: "Todos os arquivos alterados (visão de fluxo, independente de domínio)",
+		"Confere o que nenhum watchdog de domínio vê sozinho: a passagem de um domínio para outro, os arquivos sem dono e as lentes sem vaga.",
+	scope: "Só os arquivos listados neste brief; o resto da PR já tem revisor de domínio",
 	classify: [],
 	fallback: false,
 	allowEmergentFindings: true,
 	// Deletados não têm conteúdo para ler: entram como breaking change no brief.
 	breakingChange: true,
 	reviewFocus: [
-		"Reconstrua o modelo de intenção (business-summary.json) antes de julgar o código.",
-		"Rastreie cada símbolo alterado até seus chamadores, adapters e tipos compartilhados.",
-		"Verifique paridade de capacidade: feature declarada, método exposto, evento/webhook e lista de métodos.",
-		"Verifique propagação de credencial/conta/contexto em toda a cadeia (auth, token, split, subconta).",
-		"Percorra o ciclo de vida completo dos fluxos tocados: criação, renovação, cancelamento, retry e erro.",
-		"Confirme o identificador persistido contra a entidade que o contrato espera.",
-		"Ciclo que pode rodar 2× (retry, reentrega, webhook duplicado): o que dobra entre tentativas e o que é estável?",
-		"Estado/valor inicial novo × máquina de estados: ele satisfaz a pré-condição de cada transição e endpoint que o recebe?",
-		"Valor novo de enum/union × consumidores: procure `switch`, mapas e validações que assumem o conjunto anterior em todo o repositório.",
-		"Script de backfill × runtime: o predicado do backfill seleciona o mesmo conjunto que o runtime grava, e rodar 2× muda o resultado?",
-		"Dublê de teste (fake/stub) × implementação real: divergência de contrato entre os dois costuma esconder bug.",
-		"Só reporte gap com gatilho concreto, comportamento observado e invariante/regra violada.",
+		"Comece pelas *Ligações entre domínios*: o que um lado passou a exigir, devolver ou gravar é o que o outro espera?",
+		"Depois responda às lentes e revise os arquivos sem dono.",
+		"Não repita a revisão interna de um domínio: achado que cabe inteiro em um deles é de outro revisor.",
+		"Só reporte falha com gatilho concreto, comportamento observado e regra violada.",
 	],
 	rules: [
 		{
@@ -84,8 +74,8 @@ export function builtinWatchdog(id: string): WatchdogDefinition | null {
 /**
  * Mescla a definição do consumidor com o piso embutido do `general`.
  *
- * O consumidor pode ajustar nome/escopo/docs/regras, mas não pode remover a
- * auditoria de lógica nem os findings emergentes.
+ * O consumidor soma regras, lembretes e docs. O papel é do motor: uma descrição antiga
+ * de "revisar a PR inteira" traria de volta a revisão repetida dos domínios.
  */
 export function mergeGeneralWatchdog(
 	configured: WatchdogDefinition | undefined,
@@ -97,9 +87,6 @@ export function mergeGeneralWatchdog(
 	}
 	return {
 		...generalWatchdog,
-		name: configured.name || generalWatchdog.name,
-		description: configured.description || generalWatchdog.description,
-		scope: configured.scope || generalWatchdog.scope,
 		reviewFocus: [
 			...(configured.reviewFocus ?? []),
 			...(generalWatchdog.reviewFocus ?? []),

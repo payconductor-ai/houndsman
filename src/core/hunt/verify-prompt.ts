@@ -165,6 +165,17 @@ const MODE_LINES: Record<VerifyMode, readonly string[]> = {
 	],
 };
 
+const TOOL_LINES: readonly string[] = [
+	"Use só leitura e busca. Você pode abrir qualquer arquivo do repositório.",
+	"Peça várias leituras no mesmo turno sempre que elas não dependerem uma da outra.",
+];
+
+const NO_TOOL_LINES: readonly string[] = [
+	"Você **não tem ferramentas**: decida com o dossiê e o diff do fim deste texto. Se a",
+	"decisão depende de código que não está neles, responda `incerto` e diga em `reason` qual",
+	"função ou arquivo falta. Outra sessão vai procurá-lo. Nunca suponha o que não viu.",
+];
+
 /** Prompt da sessão de refutação de um grupo. */
 export function renderVerifyPrompt(input: {
 	context: VerifyContext;
@@ -175,8 +186,12 @@ export function renderVerifyPrompt(input: {
 	diff: string;
 	/** Papel da sessão. */
 	mode?: VerifyMode;
+	/** Código já reunido (função, base, chamadores, declarações). */
+	dossier?: string;
+	/** A sessão pode ler e buscar no repositório (default: sim). */
+	tools?: boolean;
 }): string {
-	const { context, items, mode = "first" } = input;
+	const { context, items, mode = "first", tools = true } = input;
 	const lines = [
 		`Você é o verificador independente das revisões do projeto ${context.projectName}.`,
 		"Outro revisor levantou os achados abaixo. Você não participou e não precisa concordar.",
@@ -200,7 +215,13 @@ export function renderVerifyPrompt(input: {
 		"5. Confira se o autor declarou a etapa como futura, ou a decisão como intencional.",
 		"6. Leia os testes que cobrem o caso.",
 		"",
-		"Use só leitura e busca. Você pode abrir qualquer arquivo do repositório.",
+		...(tools ? TOOL_LINES : NO_TOOL_LINES),
+		...(tools && input.dossier
+			? [
+					"O dossiê no fim já traz a função citada, a versão antes da PR, chamadores e",
+					"declarações. Comece por ele e só busque o que faltar.",
+				]
+			: []),
 		"",
 		"## Vereditos",
 		"",
@@ -239,6 +260,11 @@ export function renderVerifyPrompt(input: {
 		"`trigger` (só em `confirmado`): a linha do chamador que inicia o problema, com `values` dizendo",
 		"os argumentos e o estado no banco que levam a ele. Teste não conta como chamador.",
 		"",
+		"`origin` (obrigatório em `confirmado`): compare com a versão antes da PR. `novo` se o",
+		"problema nasceu aqui; `ampliado` se já existia, mas esta PR passa a causá-lo em mais casos;",
+		"`ja-existia` se o mesmo resultado errado acontecia antes, mesmo que o código tenha mudado de",
+		"lugar ou de forma.",
+		"",
 		"`unlocked` (só em `confirmado` de concorrência): a leitura que decide a gravação, ou a própria",
 		"gravação, feita sem trava e sem reler o estado. Acesso depois da trava, na mesma função, não",
 		"vale: o harness confere.",
@@ -262,6 +288,7 @@ export function renderVerifyPrompt(input: {
       "proof": [{ "at": "caminho/arquivo.ts:123", "quote": "linha literal do arquivo" }],
       "trigger": { "at": "caminho/chamador.ts:45", "quote": "linha literal da chamada", "values": "argumentos e estado que causam o problema" },
       "unlocked": { "at": "caminho/arquivo.ts:80", "quote": "linha literal do acesso sem trava" },
+      "origin": "novo | ampliado | ja-existia",
       "duplicateOf": "v2 (opcional)"
     }
   ]
@@ -299,6 +326,9 @@ export function renderVerifyPrompt(input: {
 	}
 	if (input.ranges.length > 0) {
 		lines.push("## Linhas alteradas nos arquivos citados", "", ...input.ranges, "");
+	}
+	if (input.dossier?.trim()) {
+		lines.push("## Dossiê", "", input.dossier.trimEnd(), "");
 	}
 	if (input.diff.trim()) {
 		lines.push(

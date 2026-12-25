@@ -8,9 +8,10 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
-import { Language, Parser } from "web-tree-sitter";
+import { Language, type Node, Parser } from "web-tree-sitter";
 import { grammarPath } from "../assets";
 import { DEFAULT_AST_MAX_FILE_BYTES } from "../defaults";
+import { extractFlow, type FlowFacts } from "./flow";
 import { extractFacts } from "./symbols";
 import type { AstFacts, AstLanguage } from "./types";
 
@@ -118,13 +119,26 @@ export class AstParser {
 	}
 
 	/** Parseia um texto e devolve os fatos; `null` se a linguagem falhar. */
-	async parseSource(language: AstLanguage, source: string): Promise<AstFacts | null> {
+	parseSource(language: AstLanguage, source: string): Promise<AstFacts | null> {
+		return this.readTree(language, source, (root) => extractFacts(root, language));
+	}
+
+	/** Ramos e efeitos de um texto; `null` se a linguagem falhar. */
+	parseFlow(language: AstLanguage, source: string): Promise<FlowFacts | null> {
+		return this.readTree(language, source, extractFlow);
+	}
+
+	private async readTree<T>(
+		language: AstLanguage,
+		source: string,
+		read: (root: Node) => T,
+	): Promise<T | null> {
 		try {
 			const parser = await this.parserFor(language);
 			const tree = parser.parse(source);
 			if (!tree) return null;
 			try {
-				return extractFacts(tree.rootNode, language);
+				return read(tree.rootNode);
 			} finally {
 				tree.delete();
 			}

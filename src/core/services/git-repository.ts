@@ -22,6 +22,9 @@ import {
 } from "../git-runner";
 import type { FileChurn } from "../types";
 
+/** Arquivos de código onde se procuram usos de um nome. */
+export const SOURCE_PATHSPECS = ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"];
+
 /** Repositório git com runner injetável (testes). */
 export class GitRepository {
 	private readonly runner: GitRunner;
@@ -127,6 +130,46 @@ export class GitRepository {
 	readFileAt(sha: string, path: string): string | null {
 		const result = this.tryRun(["show", `${sha}:${path}`]);
 		return result.ok ? result.stdout : null;
+	}
+
+	/** Leitor (com cache) da versão de cada arquivo antes da PR. */
+	baseReader(base: string, head: string): (path: string) => string | null {
+		const sha = this.mergeBase(base, head) ?? base;
+		const cache = new Map<string, string | null>();
+		return (path) => {
+			const known = cache.get(path);
+			if (known !== undefined) return known;
+			const content = this.readFileAt(sha, path);
+			cache.set(path, content);
+			return content;
+		};
+	}
+
+	/** Linhas que contêm algum dos nomes inteiros, no commit. */
+	searchWords(
+		sha: string,
+		words: readonly string[],
+		pathspecs: readonly string[],
+	): { file: string; line: number; text: string }[] {
+		if (words.length === 0) return [];
+		const result = this.tryRun([
+			"grep",
+			"-n",
+			"-w",
+			"-F",
+			"-I",
+			...words.flatMap((word) => ["-e", word]),
+			sha,
+			"--",
+			...pathspecs,
+		]);
+		if (!result.ok) return [];
+		return result.stdout.split(/\r?\n/).flatMap((row) => {
+			const match = row.slice(sha.length + 1).match(/^(.+?):(\d+):(.*)$/);
+			return match?.[1]
+				? [{ file: match[1], line: Number(match[2]), text: match[3] ?? "" }]
+				: [];
+		});
 	}
 
 	/** Arquivos versionados num commit (vazio se o commit não existe). */

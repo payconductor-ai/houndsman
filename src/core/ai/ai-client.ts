@@ -9,12 +9,23 @@ import type { ZodType } from "zod";
 import type { AiProviderOptions } from "../config";
 import type { ProjectConfig } from "../project-config";
 import { DEFAULT_STRUCTURED_TEMPERATURE } from "../run-metadata";
-import { AiConfigurationError, errorDetail, errorMessage } from "./errors";
+import {
+	AiConfigurationError,
+	errorDetail,
+	errorMessage,
+	isConnectionError,
+	isRateLimitError,
+} from "./errors";
 import { ModelFactory } from "./model-factory";
 import { LEAN_PROVIDER_OPTIONS } from "./provider-capabilities";
 import type { AiResult, AiUsage, ModelProvider, ModelRequest } from "./types";
 import { AiUsageBudget } from "./usage-budget";
 import { AiUsageRecorder } from "./usage-recorder";
+
+/** Espera antes de cada nova tentativa de conexão. */
+const RETRY_DELAYS_MS = [250, 1_000];
+/** Espera quando o provider recusa por excesso de chamadas. */
+const RATE_LIMIT_DELAYS_MS = [4_000, 12_000];
 
 /** Opções de construção do cliente. */
 export type AiClientOptions = {
@@ -197,14 +208,16 @@ export class AiClient {
 		const startedAt = Date.now();
 		try {
 			const provider = await this.requireProvider(model);
-			const response = await provider.generate({
-				...request,
-				providerOptions: mergeProviderOptions(
-					this.project.aiProviderOptions,
-					request.providerOptions,
-				),
-				signal: combineSignals(request.signal, this.project.aiTimeoutMs),
-			});
+			const response = await withConnectionRetry(() =>
+				provider.generate({
+					...request,
+					providerOptions: mergeProviderOptions(
+						this.project.aiProviderOptions,
+						request.providerOptions,
+					),
+					signal: combineSignals(request.signal, this.project.aiTimeoutMs),
+				}),
+			);
 			// Objeto truncado não é resultado parcial útil: sem o JSON completo a
 			// feature inteira caía silenciosamente no fallback. Registra e falha —
 			// salvo quando o provider conseguiu fechar o JSON (aí o corte é do
@@ -245,6 +258,21 @@ export class AiClient {
 			return { ok: false, error: message };
 		}
 	}
+}
+
+/** Repete só a chamada que o provider não processou (conexão ou excesso de chamadas). */
+export async function withConnectionRetry<T>(call: () => Promise<T>): Promise<T> {
+	for (const [attempt, delay] of RETRY_DELAYS_MS.entries()) {
+		try {
+			return await call();
+		} catch (error) {
+			if (isRateLimitError(error)) {
+				await Bun.sleep(RATE_LIMIT_DELAYS_MS[attempt] ?? delay);
+			} else if (isConnectionError(error)) await Bun.sleep(delay);
+			else throw error;
+		}
+	}
+	return call();
 }
 
 /** Mescla opções por provider (o override do chamador vence chave a chave). */

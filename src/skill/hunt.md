@@ -77,17 +77,21 @@ Depois da busca e antes do `finalize`, o `hunt` abre sessões novas que tentam *
 achado lendo o código. Cada veredito precisa citar `arquivo:linha` e o trecho literal; o
 harness confere a citação e, sem prova válida, o achado **fica** como `incerto`.
 
-- **ficam na triagem:** `confirmado` e `incerto`;
+- **fica na triagem:** `confirmado`;
+- **vai para a lista "A conferir":** o que o verificador analisou e não provou (`incerto` ou
+  sessões em desacordo). Não conta no resultado, mas pode ter defeito real: olhe antes de
+  fechar a revisão. Achado que ficou sem análise, por falha ou teto, segue na triagem;
 - `confirmado` exige o **gatilho**: a linha de quem chama o código e os valores que causam o
   problema. Em concorrência, exige também o acesso feito sem trava. Sem isso vira `incerto`;
-- **saem da triagem:** `refutado`, `sem-impacto`, `pre-existente`, `planejado`, `intencional` e os
+- `confirmado` também diz se o problema **nasceu na PR** (`origin`): o que já acontecia antes, sem
+  piorar, vira `pre-existente` e vai para "A conferir";
+- **saem da triagem:** `refutado`, `sem-impacto`, `planejado`, `intencional` e os
   duplicados da mesma causa. Os três primeiros só valem com prova no código; texto da PR não
   basta;
 - nada some em silêncio: o resumo lista tudo em “Retirados pelo verificador”, com motivo e prova;
-- **só sai o que duas sessões retiraram:** uma segunda sessão contesta a primeira, nos dois
-  sentidos. Se elas discordam, o achado vai para a lista **Sem acordo**, com os dois
-  argumentos no cartão. Ela não conta no resultado, mas pode ter defeito real: olhe antes de
-  fechar a revisão;
+- **só sai o que duas análises retiraram:** a primeira é uma chamada com o código já reunido; a
+  segunda, uma sessão com ferramentas, contesta toda retirada e revê os `incerto` e os
+  bloqueantes. Se elas discordam, o cartão mostra os dois argumentos;
 - descartes anteriores parecidos entram como pista, nunca como prova (`--no-memory` desliga);
 - se a sessão falhar, os achados daquele grupo continuam na triagem.
 
@@ -187,7 +191,7 @@ mudanças antes de push.
 
 O contexto vem da **descrição da PR** via GitHub CLI (`gh`), quando disponível e logado.
 
-**Com IA ligada** (`HOUNDSMAN_DEEP_SEEK_API_KEY`), o próprio `houndsman --pr 456` coleta o
+**Com IA ligada** (`HOUNDSMAN_DEEP_SEEK_API_KEY`), o próprio `houndsman` (com ou sem `--pr`) coleta o
 contexto e o resume (`AiContextSummarizer`) — **não despache subagente** para este passo.
 
 Sem IA, um subagente executa o CLI e resume:
@@ -346,7 +350,7 @@ estados) — não a estrutura do código.
 revisão e pode refiná-lo.
 - Falha do subagente mantém a versão determinística (fail-open).
 
-> **Obrigatório:** a revisão de lógica (`general`) nunca é opcional. Se o Passo 1.5 não
+> **Obrigatório:** a revisão de lógica (lentes dos domínios e `general`, quando houver) nunca é opcional. Se o Passo 1.5 não
 > rodar, o `general` ainda reconstrói o modelo no próprio brief — a revisão degrada, mas
 > não perde o eixo de lógica/domínio.
 
@@ -361,9 +365,9 @@ menores se a plataforma recusar a concorrência.
 > **Custo:** cada subagente é um agente completo. Despacho serial transforma 8 briefs em
 > 8 × o tempo de um watchdog; o paralelo custa o do mais lento.
 
-> **`general` é obrigatório.** O motor injeta esse watchdog reservado em todos os ciclos
-> (com todos os arquivos alterados). Ele audita o fluxo inteiro e emite `Lógica:`/`Domínio:`.
-> Nunca remova o brief dele da onda. Despache-o primeiro (é o mais longo).
+> **`general` é o revisor de fronteiras.** As perguntas de fluxo já estão nos briefs de domínio
+> (*Lentes desta revisão*). O prepare só grava `briefs/general.md` quando há arquivo sem dono,
+> ligação entre domínios ou lente sem vaga: se o brief existir, despache-o; se não, siga sem ele.
 
 > **`general` fatiado (PR muito grande).** Acima de ~1.200 linhas alteradas (ou 215 arquivos)
 > o prepare grava **`briefs/general.1.md`, `general.2.md`, …** — um grupo por subagente, com

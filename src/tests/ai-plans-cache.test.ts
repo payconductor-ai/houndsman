@@ -148,8 +148,8 @@ describe("cache dos planos de brief (IA)", () => {
 
 			const firstProvider = new FakeModelProvider(() => planOutput("foco A"));
 			const first = await prepareVariant("a", firstProvider);
-			// alpha + general recebem plano.
-			expect(firstProvider.calls).toBe(2);
+			// Só o domínio: nada sobra para o revisor de fronteiras.
+			expect(firstProvider.calls).toBe(1);
 			expect(first.metadata?.briefsHash).toBeDefined();
 			expect(first.metadata?.aiPlanHash).toBeDefined();
 			const artifact = db.readArtifact(first.review.id, "ai-briefs.json");
@@ -159,8 +159,8 @@ describe("cache dos planos de brief (IA)", () => {
 				plans?: Record<string, unknown>;
 				inputHashes?: Record<string, string>;
 			};
-			expect(Object.keys(parsed.plans ?? {})).toEqual(["alpha", "general"]);
-			expect(Object.keys(parsed.inputHashes ?? {})).toEqual(["alpha", "general"]);
+			expect(Object.keys(parsed.plans ?? {})).toEqual(["alpha"]);
+			expect(Object.keys(parsed.inputHashes ?? {})).toEqual(["alpha"]);
 			expect(parsed.model).toBeTruthy();
 			expect(parsed.coreVersion).toBeTruthy();
 
@@ -198,7 +198,7 @@ describe("cache dos planos de brief (IA)", () => {
 			const third = await prepareVariant("c", thirdProvider, {
 				refreshAiPlans: true,
 			});
-			expect(thirdProvider.calls).toBe(2);
+			expect(thirdProvider.calls).toBe(1);
 			// Plano mudou, prompt determinístico não.
 			expect(third.metadata?.briefsHash).toBe(first.metadata?.briefsHash);
 			expect(third.metadata?.aiPlanHash).not.toBe(first.metadata?.aiPlanHash);
@@ -209,7 +209,7 @@ describe("cache dos planos de brief (IA)", () => {
 			}
 			const fourthProvider = new FakeModelProvider(() => planOutput("foco D"));
 			const fourth = await prepareVariant("d", fourthProvider);
-			expect(fourthProvider.calls).toBe(2);
+			expect(fourthProvider.calls).toBe(1);
 			expect(fourth.metadata?.aiPlanHash).not.toBe(third.metadata?.aiPlanHash);
 
 			// Novo ciclo sem planos (`--no-ai-briefs`) não pode chamar a IA nem

@@ -84,6 +84,18 @@ function minutes(ms: number): string {
 	return total < 60 ? `${total} min` : `${Math.floor(total / 60)} h ${total % 60} min`;
 }
 
+/** Custo da revisão; feita por agente, só a preparação passa pelo houndsman. */
+function Cost({ row }: { row: { costUsd?: number; preparationCostUsd?: number } }) {
+	if (row.costUsd !== undefined) return <>${row.costUsd.toFixed(2)}</>;
+	if (row.preparationCostUsd === undefined) return "sem dado";
+	return (
+		<>
+			${row.preparationCostUsd.toFixed(3)}
+			<div class="st-muted">só preparação; agente não medido</div>
+		</>
+	);
+}
+
 /** Percentual sempre acompanhado da contagem e do aviso de amostra pequena. */
 function Rate({ tally }: { tally: Tally }) {
 	if (tally.rate === null) return <span class="st-muted">sem decisão</span>;
@@ -479,9 +491,7 @@ function Overview({
 												: `inclui $${row.preparationCostUsd.toFixed(3)} de preparação`
 										}
 									>
-										{row.costUsd === undefined
-											? "sem dado"
-											: `$${row.costUsd.toFixed(2)}`}
+										<Cost row={row} />
 										{row.costPerKLine !== undefined && (
 											<div class="st-muted">
 												${row.costPerKLine.toFixed(2)}/mil linhas
@@ -813,9 +823,7 @@ function Variants({ stats }: { stats: StatsPayload }) {
 												<Rate tally={item} />
 											</td>
 											<td class="st-num">
-												{item.costUsd === undefined
-													? "sem dado"
-													: `$${item.costUsd.toFixed(2)}`}
+												<Cost row={item} />
 											</td>
 											<td>{item.version ?? "sem dado"}</td>
 											<td>{formatRunTime(item.finishedAt)}</td>

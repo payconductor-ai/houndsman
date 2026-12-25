@@ -20,7 +20,7 @@ import {
 	textTokens,
 } from "./finding-identity";
 import { SEVERITY_ORDER, type Severity, severityRank } from "./types";
-import type { FindingVerification } from "./verdicts";
+import { type FindingVerification, isInconclusive } from "./verdicts";
 
 /**
  * Entrada de `skipped` com motivo legível (`arquivo (budget)`, `arquivo — X`).
@@ -132,12 +132,12 @@ const CONTEXT_LIMITS = {
 	declaredItems: 8,
 } as const;
 
-/** Um achado sem acordo não esconde o repetido que se sustentou. */
+/** Um achado não provado não esconde o repetido que se sustentou. */
 function mergeVerification(
 	preferred: FindingVerification | undefined,
 	other: FindingVerification | undefined,
 ): FindingVerification | undefined {
-	if (preferred?.disputed && other && !other.disputed) return other;
+	if (isInconclusive(preferred) && other && !isInconclusive(other)) return other;
 	return preferred ?? other;
 }
 

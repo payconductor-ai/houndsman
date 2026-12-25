@@ -96,11 +96,13 @@ export class ReviewCommand implements Command {
 			pr: workspace.prNumber,
 			worktreePath: workspace.worktreePath,
 		};
-		// PR: coleta o contexto via `gh` aqui, como o `hunt` faz. Sem isso, a skill
-		// gastava um subagente só para rodar `houndsman context` antes do prepare.
+		// Coleta o contexto via `gh` aqui, como o `hunt` faz. Sem `--pr`, a PR é achada
+		// pela branch: agentes esqueciam o `houndsman context` e revisavam sem saber o que
+		// o autor declarou. Sem arquivo alterado não há revisão nem o que coletar.
 		if (
-			options.pr !== undefined &&
 			!options.finalize &&
+			(options.pr !== undefined ||
+				workspace.git.changedFiles(workspace.base, workspace.head).length > 0) &&
 			!ArgParser.from(args).has("--no-context")
 		) {
 			const contextStarted = Date.now();

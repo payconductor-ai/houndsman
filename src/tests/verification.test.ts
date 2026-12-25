@@ -3,11 +3,16 @@
 import { describe, expect, test } from "bun:test";
 import { adjudicateReports } from "../core/adjudication";
 import { similarDismissals } from "../core/dismissal-memory";
-import { FindingVerifier, groupByFile, parseGroups } from "../core/hunt/finding-verifier";
+import {
+	FindingVerifier,
+	type FindingVerifierOptions,
+	groupByFile,
+	parseGroups,
+} from "../core/hunt/finding-verifier";
 import type { MakiProcessRunner } from "../core/hunt/maki-runner";
 import type { VerifyItem } from "../core/hunt/verify-prompt";
 import type { Finding, WatchdogReport } from "../core/report-builder";
-import { isDisputed } from "../core/verdicts";
+import { isUnproven, REMOVAL_VERDICTS } from "../core/verdicts";
 import {
 	applyVerification,
 	parseVerdicts,
@@ -121,7 +126,14 @@ describe("verificação — prova", () => {
 	};
 	const confirm = (item: Finding, over: object = {}) =>
 		settleVerdict(
-			{ id: "v1", verdict: "confirmado", reason: "r", proof, ...over },
+			{
+				id: "v1",
+				verdict: "confirmado",
+				reason: "r",
+				origin: "novo",
+				proof,
+				...over,
+			},
 			{ readFile },
 			item,
 		);
@@ -135,6 +147,18 @@ describe("verificação — prova", () => {
 		const invented = { ...trigger, quote: "await reprocessarTudo(id)" };
 		expect(confirm(plain, { trigger: invented }).verdict).toBe("incerto");
 		expect(confirm({ ...plain, ruleId: "avoid-x" }).verdict).toBe("confirmado");
+	});
+
+	test("confirmado diz se nasceu na PR; o que já existia vira pré-existente", () => {
+		expect(confirm(plain, { trigger, origin: undefined }).missing).toContain(
+			"nasceu nesta PR",
+		);
+		expect(confirm(plain, { trigger, origin: "ampliado" }).verdict).toBe(
+			"confirmado",
+		);
+		expect(confirm(plain, { trigger, origin: "ja-existia" }).verdict).toBe(
+			"pre-existente",
+		);
 	});
 
 	test("concorrência exige um acesso que não seja a própria trava", () => {
@@ -173,6 +197,7 @@ describe("verificação — prova", () => {
 					id: "v1",
 					verdict: "confirmado",
 					reason: "r",
+					origin: "novo",
 					proof: [unlocked],
 					trigger: { ...unlocked, values: "dois pedidos" },
 					unlocked,
@@ -238,8 +263,8 @@ describe("verificação — aplicação", () => {
 			undefined,
 		]);
 		const waiting = kept[0] as Finding;
-		expect(isDisputed({ ...waiting, decision: "pending" })).toBe(true);
-		expect(isDisputed({ ...waiting, decision: "execute" })).toBe(false);
+		expect(isUnproven({ ...waiting, decision: "pending" })).toBe(true);
+		expect(isUnproven({ ...waiting, decision: "execute" })).toBe(false);
 	});
 
 	test("duplicado se une ao representante e o local continua citado", () => {
@@ -335,7 +360,11 @@ function runnerOf(answer: (prompt: string) => string | null): MakiProcessRunner 
 }
 
 function verifier(runner: MakiProcessRunner, secondPass = true): FindingVerifier {
-	return new FindingVerifier({
+	return new FindingVerifier({ ...options(runner), secondPass });
+}
+
+function options(runner: MakiProcessRunner): FindingVerifierOptions {
+	return {
 		runner,
 		root: ".",
 		model: "m",
@@ -348,8 +377,7 @@ function verifier(runner: MakiProcessRunner, secondPass = true): FindingVerifier
 		scope: {},
 		readFile,
 		diffOf: () => "",
-		secondPass,
-	});
+	};
 }
 
 const answer = (verdict: string, quote = "await charge(row);"): string =>
@@ -359,6 +387,7 @@ const answer = (verdict: string, quote = "await charge(row);"): string =>
 				id: "v1",
 				verdict,
 				reason: "r",
+				origin: "novo",
 				proof: [{ at: "src/pay.ts:5", quote }],
 				trigger: { at: "src/pay.ts:5", quote, values: "pedido em aberto" },
 				unlocked: {
@@ -391,7 +420,9 @@ describe("verificação — sessões", () => {
 	const votes = (first: string, second: string) =>
 		runnerOf((prompt) => (prompt.includes("## Segunda análise") ? second : first));
 	const outcome = async (first: string, second: string) => {
-		const file = await verifier(votes(first, second)).run([report(finding("a"))]);
+		const file = await verifier(votes(first, second)).run([
+			report(finding("a", { severity: "blocking" })),
+		]);
 		expect(file.totals.costUsd).toBeCloseTo(0.02);
 		return file.entries[0]?.verdict;
 	};
@@ -417,10 +448,106 @@ describe("verificação — sessões", () => {
 	});
 
 	test("a divergência leva os dois argumentos para a triagem", async () => {
-		const file = await verifier(votes(keep, drop)).run([report(finding("a"))]);
+		const file = await verifier(votes(keep, drop)).run([
+			report(finding("a", { severity: "blocking" })),
+		]);
 		expect(file.entries[0]?.disputed).toBe(true);
 		expect(file.entries[0]?.reason).toContain("confirmado. r");
 		expect(file.entries[0]?.reason).toContain("refutado. r");
+	});
+
+	test("confirmado que não bloqueia dispensa a segunda sessão", async () => {
+		const file = await verifier(votes(keep, drop)).run([report(finding("a"))]);
+		expect(file.entries[0]?.verdict).toBe("confirmado");
+		expect(file.totals.costUsd).toBeCloseTo(0.01);
+	});
+
+	test("incerto sem a segunda sessão continua na lista principal", async () => {
+		const runner = runnerOf((prompt) =>
+			prompt.includes("## Segunda análise") ? null : answer("incerto"),
+		);
+		const file = await verifier(runner).run([report(finding("a"))]);
+		expect(file.entries[0]?.unanswered).toBe(true);
+		expect(
+			isUnproven({ verification: { verdict: "incerto", unanswered: true } }),
+		).toBe(false);
+		expect(isUnproven({ verification: { verdict: "incerto" } })).toBe(true);
+	});
+
+	const withDirect = (direct: MakiProcessRunner, runner: MakiProcessRunner) =>
+		new FindingVerifier({
+			...options(runner),
+			direct,
+			dossierOf: async () => "### código",
+		}).run([report(finding("a"))]);
+
+	test("com dossiê a primeira análise é uma chamada sem ferramentas", async () => {
+		const prompts: string[] = [];
+		const file = await withDirect(
+			runnerOf((prompt) => {
+				prompts.push(prompt);
+				return keep;
+			}),
+			runnerOf(() => {
+				throw new Error("não deveria abrir sessão");
+			}),
+		);
+		expect(file.entries[0]?.verdict).toBe("confirmado");
+		expect(prompts[0]).toContain("não tem ferramentas");
+		expect(prompts[0]).toContain("### código");
+		expect(file.totals.passes?.["analisar (sem ferramentas)"]?.sessions).toBe(1);
+	});
+
+	test("chamada direta que falha cai para a sessão com ferramentas", async () => {
+		const file = await withDirect(
+			runnerOf(() => null),
+			runnerOf(() => keep),
+		);
+		expect(file.entries[0]?.verdict).toBe("confirmado");
+		expect(file.totals.passes?.analisar?.sessions).toBe(1);
+	});
+
+	test("retirada da chamada direta precisa de uma segunda análise que concorde", async () => {
+		const session = runnerOf(() => {
+			throw new Error("não deveria abrir sessão");
+		});
+		const agreed = await withDirect(
+			runnerOf(() => drop),
+			session,
+		);
+		expect(agreed.entries[0]?.verdict).toBe("refutado");
+		expect(
+			agreed.totals.passes?.["contestar retirados (sem ferramentas)"],
+		).toBeDefined();
+		const split = await withDirect(votes(drop, keep), session);
+		expect(split.entries[0]?.disputed).toBe(true);
+	});
+
+	test("conta sem saldo interrompe tudo, sem repetir nem abrir sessão", async () => {
+		let calls = 0;
+		const broke = {
+			run: async () => {
+				calls++;
+				return {
+					ok: false,
+					error: "Insufficient Balance (request_id: x)",
+					metrics: { durationMs: 1 },
+				};
+			},
+		} as unknown as MakiProcessRunner;
+		const file = await withDirect(broke, broke);
+		expect(calls).toBe(1);
+		expect(file.totals.halted).toContain("sem saldo");
+		expect(file.entries[0]?.unanswered).toBe(true);
+	});
+
+	test("dúvida da chamada direta vai para a sessão com ferramentas", async () => {
+		const file = await withDirect(
+			runnerOf(() => answer("incerto")),
+			runnerOf(() => keep),
+		);
+		expect(file.entries[0]?.verdict).toBe("confirmado");
+		expect(file.totals.passes?.["contestar mantidos"]?.sessions).toBe(1);
 	});
 
 	test("sem a segunda análise vale a primeira", async () => {
@@ -446,4 +573,11 @@ test("memória de descartes traz só o assunto parecido", () => {
 		memory,
 	);
 	expect(found.map((item) => item.message)).toEqual([memory[0]?.message as string]);
+});
+
+test("pré-existente não some: espera em A conferir até alguém decidir", () => {
+	const verification = { verdict: "pre-existente" as const };
+	expect(REMOVAL_VERDICTS.has("pre-existente")).toBe(false);
+	expect(isUnproven({ verification })).toBe(true);
+	expect(isUnproven({ verification, decision: "execute" })).toBe(false);
 });

@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { preparationCostUsd, priceOf } from "../core/ai/pricing";
 import { limited } from "../core/concurrency";
-import { CostCap, costCapNote, costLimitFor } from "../core/hunt/cost-cap";
+import { CostCap, costCapNote, costLimitFor, costSummary } from "../core/hunt/cost-cap";
 import { FindingVerifier } from "../core/hunt/finding-verifier";
 import type { MakiProcessRunner } from "../core/hunt/maki-runner";
 import { TurnGuard } from "../core/hunt/turn-guard";
@@ -267,5 +267,65 @@ describe("teto de custo", () => {
 		expect(file.entries[0]?.verdict).toBe("incerto");
 		expect(file.totals.costUsd).toBeCloseTo(0.02);
 		expect(cap.report()?.skipped).toEqual(["contestação dos vereditos"]);
+	});
+});
+
+test("custo no resumo: por etapa no harness; por agente, só a preparação", () => {
+	expect(costSummary(null, 0.0047)).toBe(
+		"preparação US$ 0.005; revisão feita por agente, custo não medido",
+	);
+	expect(costSummary(null, undefined)).toContain("sem preço conhecido");
+	const report = {
+		costCap: {
+			spentUsd: 0.13,
+			preparationUsd: 0.01,
+			searchUsd: 0.07,
+			verificationUsd: 0.05,
+		},
+	};
+	expect(costSummary(report, 9)).toBe(
+		"US$ 0.130 (preparação US$ 0.010, busca US$ 0.070, verificação US$ 0.050)",
+	);
+});
+
+describe("TurnGuard — pedido de conclusão", () => {
+	const turn = JSON.stringify({
+		type: "assistant",
+		message: { content: [{ type: "tool_use" }] },
+	});
+	const result = (value: object) => JSON.stringify({ type: "result", ...value });
+	const empty = result({ is_error: true, result: "", total_cost_usd: 0.01 });
+
+	test("maki que para sozinho e sem texto recebe o pedido", () => {
+		const guard = new TurnGuard(14);
+		guard.feed(turn);
+		expect(guard.feed(empty).send).toContain("Responda agora");
+		expect(guard.interrupted).toBe(true);
+	});
+
+	test("pedido cancelado pela interrupção atrasada é repetido uma vez", () => {
+		const guard = new TurnGuard(1);
+		expect(guard.feed(turn).send).toContain("interrupt");
+		expect(guard.feed(empty).send).toContain("Responda agora");
+		expect(guard.feed(empty).send).toContain("Responda agora");
+		expect(guard.feed(empty)).toEqual({ end: true });
+	});
+
+	test("a resposta depois da repetição vale e soma o custo de tudo", () => {
+		const guard = new TurnGuard(1);
+		guard.feed(turn);
+		guard.feed(empty);
+		guard.feed(empty);
+		const answer = result({ is_error: false, result: "{}", total_cost_usd: 0.01 });
+		expect(guard.feed(answer)).toEqual({ end: true });
+		expect(guard.output()?.is_error).toBe(false);
+		expect(guard.output()?.total_cost_usd).toBeCloseTo(0.03);
+	});
+
+	test("erro com texto é falha real: não pede conclusão", () => {
+		const guard = new TurnGuard(14);
+		guard.feed(turn);
+		const error = result({ is_error: true, result: "API error (402)" });
+		expect(guard.feed(error)).toEqual({ end: true });
 	});
 });

@@ -26,8 +26,21 @@ export type HuntPromptInput = {
 /** Schema compacto repetido no prompt (evita depender de arquivo externo). */
 function outputSchema(
 	watchdogId: string,
-	options: { bookkeeping: boolean; business: boolean },
+	options: { bookkeeping: boolean; business: boolean; lenses?: boolean },
 ): string {
+	// Antes dos achados: o modelo conclui cada pergunta e só então escreve o que achou.
+	const lenses = options.lenses
+		? `,
+  "lenses": [
+    {
+      "lens": "número da lente ou id do ponto (P1)",
+      "at": "arquivo:linha que decide a resposta",
+      "verdict": "ok | defeito",
+      "why": "uma frase: o valor ou a condição que protege, ou o que falha",
+      "finding": "só em defeito: arquivo:linha exatos do achado em findings"
+    }
+  ]`
+		: "";
 	const bookkeeping = options.bookkeeping
 		? `,
   "rules": [
@@ -58,7 +71,7 @@ function outputSchema(
 	return `{
   "watchdogId": "${watchdogId}",
   "reviewedFiles": ["caminho/relativo.ts"],
-  "skipped": ["arquivo não lido + motivo"]${bookkeeping},
+  "skipped": ["arquivo não lido + motivo"]${bookkeeping}${lenses},
   "findings": [
     {
       "ruleId": "id-da-regra (entre colchetes no brief)",
@@ -84,7 +97,7 @@ const PROTOCOL: readonly string[] = [
 	"1. **INTENÇÃO** — liste os fluxos e invariantes do *Modelo de intenção* do brief. Para cada um, localize o trecho que o implementa (ou a ausência dele).",
 	"2. **ESCOPO** — só é achado a `line` dentro das faixas do *Escopo do diff*. Abra primeiro os arquivos com `… [trecho truncado]`: o restante não está no brief.",
 	"3. **RASTREIO** — para cada símbolo alterado, siga chamadores, adapters, enums e tipos compartilhados (seção *Estrutura (AST)*/importadores) e confira os dois lados do contrato.",
-	"4. **PROVA** — gatilho → comportamento observado → invariante/regra violada. Sem prova no brief ou no orçamento de exploração, descarte.",
+	"4. **PROVA** — gatilho → comportamento observado → invariante/regra violada. Sem prova no brief ou no orçamento de exploração, descarte. Fora de regra do projeto, descarte também o que não tem gatilho (quem chama e com quais valores) ou impacto observável, o que você mesmo conclui ser sem impacto ou sem ação, e o que já dava o mesmo resultado errado antes desta PR.",
 	"5. **AUTOVERIFICAÇÃO** — antes de responder, reconfira cada finding: linha no escopo, `evidence` como trecho literal, `severity` compatível com o `impact`.",
 	"6. **COBERTURA** — `reviewedFiles` ∪ `skipped` cobre todo *Arquivos do seu domínio*; não declare arquivo que você não abriu.",
 ];
@@ -130,12 +143,22 @@ const DOMAIN_CALIBRATION: readonly string[] = [
 	"Zero achados é uma resposta válida.",
 ];
 
+/** Como responder às lentes do brief. */
+const LENS_CALIBRATION: readonly string[] = [
+	"**Lentes:** `lenses` traz ao menos uma resposta por lente do brief e uma por uso listado em *Contratos alterados*. Resposta sem `at` não conta.",
+	"Para responder, siga um valor concreto do começo ao fim: o que entra, como é comparado ou gravado e quem o lê depois. Procure o valor que passa por um lado e falha no outro.",
+	"`message` diz o que falha, em qual função, com que valor e qual o resultado errado: outra sessão vai conferir o achado sem ver a sua investigação.",
+	"Cada ponto `P1`, `P2`… foi calculado do código e pede resposta própria. A diferença existe; decida o efeito: siga um valor que entra por cada lado e compare o que fica gravado, devolvido ou enviado. Resultado diferente sem motivo do caso é `defeito`.",
+	"`defeito` exige o achado correspondente, apontado em `finding`. O arquivo quebrado pode estar fora do diff: use em `line` a linha alterada que o causa e cite o outro arquivo em `evidence`.",
+];
+
 /** Monta o prompt enviado ao maki para um brief. */
 export function renderHuntPrompt(input: HuntPromptInput): string {
 	const bookkeeping = input.bookkeeping !== false;
 	const business = input.requestBusiness === true;
-	const flow =
-		input.watchdogId === "general" || input.watchdogId.startsWith("general.");
+	// Só o grupo de uma PR fatiada ainda revisa o fluxo inteiro dos seus arquivos.
+	const flow = input.watchdogId.startsWith("general.");
+	const hasLenses = /^### Lente \d+:/m.test(input.brief);
 	const calibration = bookkeeping
 		? CALIBRATION
 		: flow
@@ -148,6 +171,7 @@ export function renderHuntPrompt(input: HuntPromptInput): string {
 		"## Contrato do harness local",
 		"",
 		"- Use apenas leitura e busca; **não escreva arquivos** e não rode comandos.",
+		"- Peça **várias leituras e buscas no mesmo turno** sempre que uma não depender da outra: cada turno reenvia toda a conversa. Não reabra o que o brief já traz inteiro.",
 		"- Ignore a instrução do brief sobre gravar `outputPath`: o houndsman grava por você.",
 		"- Responda **somente** com um objeto JSON válido (sem markdown, sem texto antes/depois).",
 		"- `watchdogId` deve ser exatamente o id acima; use `findings: []` quando não houver achado.",
@@ -167,10 +191,11 @@ export function renderHuntPrompt(input: HuntPromptInput): string {
 		"## Calibração",
 		"",
 		...calibration.map((line) => `- ${line}`),
+		...(hasLenses ? LENS_CALIBRATION.map((line) => `- ${line}`) : []),
 		"",
 		"### Schema",
 		"",
-		outputSchema(input.watchdogId, { bookkeeping, business }),
+		outputSchema(input.watchdogId, { bookkeeping, business, lenses: hasLenses }),
 		"",
 		"## Brief",
 		"",

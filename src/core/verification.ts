@@ -14,6 +14,7 @@ import type { Finding, WatchdogReport } from "./report-builder";
 import { isAt, quotesLimit, type RequirementItem } from "./requirements";
 import {
 	type FindingVerification,
+	isInconclusive,
 	isVerdict,
 	REMOVAL_VERDICTS,
 	type Verdict,
@@ -66,6 +67,20 @@ export type VerificationTotals = {
 	costUsd: number;
 	durationMs: number;
 	numTurns: number;
+	/** Motivo que interrompeu a verificação inteira (conta sem saldo). */
+	halted?: string;
+	/** Consumo por etapa (agrupar, analisar, contestar). */
+	passes?: Record<string, VerificationPass>;
+};
+
+/** Consumo de uma etapa da verificação. */
+export type VerificationPass = {
+	sessions: number;
+	costUsd: number;
+	numTurns: number;
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
 };
 
 /** Artefato `verification.json`. */
@@ -125,7 +140,14 @@ export type RawVerdict = {
 	/** Id do limite declarado que descreve o problema (`r7`). */
 	limit?: string;
 	duplicateOf?: string;
+	/** O problema nasceu nesta PR? */
+	origin?: FindingOrigin;
 };
+
+/** `novo` ou `ampliado` nesta PR, ou `ja-existia` antes dela. */
+export type FindingOrigin = "novo" | "ampliado" | "ja-existia";
+
+const ORIGINS: readonly string[] = ["novo", "ampliado", "ja-existia"];
 
 function proofOf(value: unknown): VerificationProof | null {
 	if (typeof value !== "object" || value === null) return null;
@@ -154,10 +176,13 @@ export function parseVerdicts(raw: unknown): RawVerdict[] | null {
 		if (typeof item !== "object" || item === null) return [];
 		const record = item as Record<string, unknown>;
 		const id = textOf(record.id);
-		const verdict = textOf(record.verdict)
-			.normalize("NFD")
-			.replace(/[\u0300-\u036f]/g, "")
-			.toLowerCase();
+		const plain = (value: unknown): string =>
+			textOf(value)
+				.normalize("NFD")
+				.replace(/[\u0300-\u036f]/g, "")
+				.toLowerCase();
+		const verdict = plain(record.verdict);
+		const origin = plain(record.origin);
 		if (!id || !isVerdict(verdict)) return [];
 		const proof = (Array.isArray(record.proof) ? record.proof : []).flatMap(
 			(entry): VerificationProof[] => {
@@ -179,6 +204,7 @@ export function parseVerdicts(raw: unknown): RawVerdict[] | null {
 				...(unlocked ? { unlocked } : {}),
 				...(limit ? { limit } : {}),
 				...(duplicateOf ? { duplicateOf } : {}),
+				...(ORIGINS.includes(origin) ? { origin: origin as FindingOrigin } : {}),
 			},
 		];
 	});
@@ -300,6 +326,7 @@ function missingForConfirmation(
 	finding: Finding,
 	sources: ProofSources,
 ): string | null {
+	if (!raw.origin) return "não disse se o problema nasceu nesta PR";
 	const isRace = isRaceClaim(finding);
 	// Regra do projeto é convenção: descumpri-la já é o defeito, sem gatilho. Quem
 	// alega corrida ou bloqueia a PR afirma um comportamento e precisa mostrá-lo.
@@ -356,13 +383,18 @@ function rejectedProof(
  * Limite declarado no documento de requisitos nunca sustenta uma retirada.
  */
 export function settleVerdict(
-	raw: RawVerdict,
+	answer: RawVerdict,
 	sources: ProofSources,
 	finding: Finding,
 ): Pick<
 	VerificationEntry,
 	"verdict" | "reason" | "proof" | "trigger" | "downgradedFrom" | "missing"
 > {
+	// Defeito verdadeiro que a PR não criou nem ampliou não é desta revisão.
+	const raw: RawVerdict =
+		answer.verdict === "confirmado" && answer.origin === "ja-existia"
+			? { ...answer, verdict: "pre-existente" }
+			: answer;
 	const valid = raw.proof.filter((proof) => proofHolds(proof, sources));
 	const items = sources.requirements ?? [];
 	const usable = valid.filter((proof) => supports(proof, raw.verdict, finding, items));
@@ -412,6 +444,7 @@ export function verificationOf(entry: VerificationEntry): FindingVerification {
 		verdict: entry.verdict,
 		...(reason ? { reason } : {}),
 		...(entry.disputed ? { disputed: true } : {}),
+		...(entry.unanswered ? { unanswered: true } : {}),
 		...(entry.declaredLimit ? { declaredLimit: entry.declaredLimit } : {}),
 		...(entry.proof.length > 0
 			? { proof: entry.proof.map((proof) => proof.at) }
@@ -466,8 +499,8 @@ export function applyVerification(
 		if (!survives(entry)) continue;
 		const root = rootOf(entry, index);
 		if (!root || !survives(root)) continue;
-		// Unir a um achado sem acordo tiraria este da triagem principal.
-		if (root.disputed && !entry.disputed) continue;
+		// Unir a um achado não provado tiraria este da triagem principal.
+		if (isInconclusive(root) && !isInconclusive(entry)) continue;
 		mergedInto.set(entry.key, root);
 		const places = alsoAt.get(root.key) ?? [];
 		const place = placeOf(entry);

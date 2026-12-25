@@ -10,14 +10,16 @@ import { existsSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import type { HoundsmanConfig } from "../config";
 import type { DiffSource } from "../diff-source";
+import type { PointSource } from "../lenses/review-points";
 import { CORE_DIR } from "../paths";
 import { ProjectConfig } from "../project-config";
 import { GitRepository } from "../services/git-repository";
 import { ProjectFiles } from "../services/project-files";
-import { computeDelta } from "./diff";
+import { changedNewLines, computeDelta } from "./diff";
+import type { FlowEffect } from "./flow";
 import { buildImpact, resolveImport } from "./impact";
 import { AstParser, languageForPath } from "./parser";
-import type { AstAnalysis, AstEntry, AstFacts, AstImpact } from "./types";
+import type { AstAnalysis, AstEntry, AstFacts, AstImpact, AstLanguage } from "./types";
 
 /** Padrões de arquivos candidatos para a busca reversa de imports. */
 const GREP_PATHSPECS = ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"];
@@ -169,6 +171,59 @@ export class AstService {
 		}
 
 		return buildImpact(analyses, importersByFile);
+	}
+
+	/** Ramos e chamadas das funções alteradas, com o que elas faziam antes da PR. */
+	async pointSources(
+		analyses: ReadonlyMap<string, AstAnalysis>,
+		patch: ReadonlyMap<string, string>,
+		baseRef: string,
+	): Promise<PointSource[]> {
+		const sources: PointSource[] = [];
+		for (const [file, { delta, deleted }] of analyses) {
+			const language = languageForPath(file, this.project.ast.languages);
+			const content = this.readWorkingFile(file);
+			if (!language || !delta || deleted || content === null) continue;
+			const functions = [...delta.addedSymbols, ...delta.modifiedSymbols].filter(
+				({ kind }) => kind === "function" || kind === "method",
+			);
+			if (functions.length === 0 || content.length > this.project.astMaxFileBytes) {
+				continue;
+			}
+			const flow = await this.parser.parseFlow(language, content);
+			if (!flow) continue;
+			sources.push({
+				file,
+				flow,
+				functions,
+				addedLines: changedNewLines(patch.get(file) ?? ""),
+				before: await this.effectsBefore(file, language, baseRef),
+			});
+		}
+		return sources;
+	}
+
+	private async effectsBefore(
+		file: string,
+		language: AstLanguage,
+		baseRef: string,
+	): Promise<Map<string, FlowEffect[]>> {
+		const content = this.readAt(baseRef, file);
+		if (!content) return new Map();
+		const [facts, flow] = [
+			await this.parser.parseSource(language, content),
+			await this.parser.parseFlow(language, content),
+		];
+		return new Map(
+			(facts?.symbols ?? [])
+				.filter(({ kind }) => kind === "function" || kind === "method")
+				.map(({ name, startLine, endLine }) => [
+					name,
+					(flow?.effects ?? []).filter(
+						({ line }) => line >= startLine && line <= endLine,
+					),
+				]),
+		);
 	}
 
 	/** Fatos estruturais do arquivo atual (usado pelo motor e pelo server). */

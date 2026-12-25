@@ -1,6 +1,6 @@
 /**
  * Lista de findings agrupada por severidade (blocking > attention > suggestion > nit).
- * Os achados sem acordo entre as sessões do verificador ficam em uma lista à parte.
+ * Os achados que o verificador não provou ficam em uma lista à parte.
  */
 
 import { useMemo } from "preact/hooks";
@@ -8,6 +8,14 @@ import { FindingCard } from "./FindingCard";
 import { Alert, ChevronRight } from "./icons";
 import { SEVERITY_LABELS, SEVERITY_ORDER } from "./utils/constants";
 import type { EditorContext, Finding, Severity } from "./utils/types";
+
+/** O verificador analisou e não provou (sessões em desacordo ou caso em aberto). */
+function isInconclusive({ verification }: Finding): boolean {
+	return (
+		verification?.disputed === true ||
+		(verification?.verdict === "incerto" && !verification.unanswered)
+	);
+}
 
 export function FindingsList({
 	slug,
@@ -26,7 +34,7 @@ export function FindingsList({
 		const apart: Finding[] = [];
 		for (const finding of findings) {
 			// Marcado para correção, volta para a lista principal.
-			if (finding.verification?.disputed && finding.decision !== "execute") {
+			if (isInconclusive(finding) && finding.decision !== "execute") {
 				apart.push(finding);
 			} else bySeverity.get(finding.severity)?.push(finding);
 		}
@@ -66,12 +74,11 @@ export function FindingsList({
 			{disputed.length > 0 && (
 				<details class="sev-group disputed" open>
 					<summary class="sev-head">
-						<ChevronRight size={14} class="disputed-chev" />
-						Sem acordo
+						<ChevronRight size={14} class="disputed-chev" />A conferir
 						<span class="n">{disputed.length}</span>
 						<span class="disputed-hint">
-							Uma sessão do verificador manteve e a outra retirou. Não
-							contam no resultado, mas podem ser reais.
+							O verificador não conseguiu provar nem derrubar. Não contam no
+							resultado, mas podem ser reais.
 						</span>
 					</summary>
 					{disputed.map(card)}

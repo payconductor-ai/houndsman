@@ -77,8 +77,10 @@ export type ReviewResumeInput = {
 	funnel?: ResumeFunnel;
 	/** Achados retirados pela verificação independente, com o motivo. */
 	removedByVerifier?: readonly ResumeRemoved[];
-	/** Achados em que as sessões do verificador discordaram (fora da contagem). */
-	disputed?: readonly MergedFinding[];
+	/** Achados que o verificador não provou (fora da contagem). */
+	unproven?: readonly MergedFinding[];
+	/** Custo da revisão por etapa. */
+	cost?: string;
 	/** Etapas que o teto de custo deixou de fora. */
 	costNote?: string;
 	/** Candidatos da pré-análise que nenhum watchdog confirmou. */
@@ -291,21 +293,21 @@ function removedSection(removed: readonly ResumeRemoved[]): string[] {
 	return lines;
 }
 
-/** Sem acordo entre as sessões: não contam no veredito, mas podem ser reais. */
-function disputedSection(disputed: readonly MergedFinding[]): string[] {
-	if (disputed.length === 0) return [];
+/** Não provados pelo verificador: não contam no veredito, mas podem ser reais. */
+function unprovenSection(unproven: readonly MergedFinding[]): string[] {
+	if (unproven.length === 0) return [];
 	const lines = [
-		`## Sem acordo (${disputed.length})`,
+		`## A conferir (${unproven.length})`,
 		"",
-		"> Uma sessão do verificador manteve e a outra retirou. Não contam na conclusão,",
-		"> mas podem ser reais: os dois argumentos estão no cartão de cada achado.",
+		"> O verificador não conseguiu provar nem derrubar. Não contam na conclusão, mas",
+		"> podem ser reais: a análise está no cartão de cada achado.",
 		"",
 	];
-	for (const item of disputed.slice(0, 12)) {
+	for (const item of unproven.slice(0, 12)) {
 		const place = item.line === undefined ? item.file : `${item.file}:${item.line}`;
 		lines.push(`- ${item.severity} · \`${place}\` — ${truncate(item.message, 160)}`);
 	}
-	if (disputed.length > 12) lines.push(`- … +${disputed.length - 12}`);
+	if (unproven.length > 12) lines.push(`- … +${unproven.length - 12}`);
 	lines.push("");
 	return lines;
 }
@@ -359,6 +361,7 @@ export function renderReviewResume(input: ReviewResumeInput): string {
 		`# Resumo da revisão — ${input.branch}`,
 		"",
 		`**Data:** ${input.date ?? systemClock().slice(0, 10)} · **Status:** ${status}`,
+		...(input.cost ? ["", `**Custo:** ${input.cost}.`] : []),
 		...(input.note?.trim() ? ["", input.note.trim()] : []),
 	].join("\n");
 
@@ -368,7 +371,7 @@ export function renderReviewResume(input: ReviewResumeInput): string {
 		"\n",
 	);
 	const removed = removedSection(input.removedByVerifier ?? []).join("\n");
-	const disputed = disputedSection(input.disputed ?? []).join("\n");
+	const unproven = unprovenSection(input.unproven ?? []).join("\n");
 	const costNote = input.costNote ? `> ⚠️ ${input.costNote}` : "";
 	const conclusion = conclusionSection(input.findings).join("\n");
 
@@ -378,7 +381,7 @@ export function renderReviewResume(input: ReviewResumeInput): string {
 		costNote,
 		coverage,
 		funnel,
-		disputed,
+		unproven,
 		removed,
 		candidates,
 		conclusion,
@@ -400,7 +403,7 @@ export function renderReviewResume(input: ReviewResumeInput): string {
 		technical,
 		coverage,
 		funnel,
-		disputed,
+		unproven,
 		removed,
 		candidates,
 		conclusion,

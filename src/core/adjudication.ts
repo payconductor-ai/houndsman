@@ -26,7 +26,8 @@ export type AdjudicationReason =
 	| "ausencia-sem-prova"
 	| "ausencia-contraria-fato"
 	| "filtro-sem-prova"
-	| "premissa-sem-prova";
+	| "premissa-sem-prova"
+	| "sem-impacto-declarado";
 
 /** Motivo de rebaixamento (o achado continua, só perde a presunção de prova). */
 export type AdjudicationWarningReason = "evidencia-nao-confirmada";
@@ -66,6 +67,8 @@ export type AdjudicationOptions = {
 	deleted?: readonly string[];
 	/** Leitor do arquivo atual; `null` quando ausente/ilegível (fail-open). */
 	readFile: (file: string) => string | null;
+	/** Versão do arquivo na base: a evidência pode citar uma linha removida. */
+	readBase?: (file: string) => string | null;
 	/** Gate de escopo (default `true`). */
 	checkScope?: boolean;
 	/** Conferência da evidência/linha (default `true`). */
@@ -377,6 +380,52 @@ function claimRejection(
 	return undefined;
 }
 
+/** Só o texto inteiro: "Erro 500. Sem perda de dados." descreve um impacto. */
+const NO_IMPACT =
+	/^(?:nenhum|n\/a|(?:nenhum impacto|sem impacto|nao ha impacto|sem degradacao)(?: \w+){0,2})[.;]?$/;
+const NO_ACTION = /^(?:nenhuma acao|nenhuma correcao|nada a (?:fazer|corrigir))\b/;
+const CONTRAST = /\b(?:mas|porem|contudo|entretanto|exceto|salvo|embora)\b/;
+
+/**
+ * Achado que declara não ter consequência ou não pedir correção. Vale mesmo
+ * confirmado: o fato pode ser verdadeiro, mas não há o que corrigir.
+ */
+function noImpactRejection(
+	finding: Finding,
+): { reason: AdjudicationReason; detail?: string } | undefined {
+	const plain = (value: string | undefined): string =>
+		(value ?? "")
+			.normalize("NFD")
+			.replace(/[\u0300-\u036f]/g, "")
+			.toLowerCase()
+			.trim();
+	const impact = plain(finding.impact);
+	const action = plain(finding.action);
+	if (NO_ACTION.test(action) && !CONTRAST.test(action)) {
+		return {
+			reason: "sem-impacto-declarado",
+			detail: "a ação diz que não há o que corrigir",
+		};
+	}
+	return NO_IMPACT.test(impact)
+		? {
+				reason: "sem-impacto-declarado",
+				detail: `impacto declarado: ${finding.impact}`,
+			}
+		: undefined;
+}
+
+/** `true` quando nem uma confirmação do verificador manteria o achado. */
+export function isPointless(
+	finding: Finding,
+	readFile: (file: string) => string | null,
+): boolean {
+	return (
+		noImpactRejection(finding) !== undefined ||
+		lineRejection(finding, readFile) !== undefined
+	);
+}
+
 /** Linhas do arquivo (mesma quebra usada pela âncora). */
 function lineCount(content: string): number {
 	return content.split(/\r?\n/).length;
@@ -423,6 +472,26 @@ function lineRejection(
  * achado correto.
  */
 export function evidenceCorroborated(content: string, evidence: string): boolean {
+	return quotesOf(evidence).some((quote) => quoteHolds(content, quote));
+}
+
+/** Trecho entre crases longo o bastante para identificar código. */
+const INLINE_QUOTE = /`([^`]{16,})`/g;
+/** Um nome solto existe em qualquer arquivo: não prova o trecho. */
+const SINGLE_NAME = /^[\w$./-]+$/;
+
+/**
+ * Trechos citados: o texto inteiro e, quando a evidência mistura arquivos ou linhas do
+ * diff, cada citação entre crases sem o marcador `+`/`-`.
+ */
+function quotesOf(evidence: string): string[] {
+	const inline = [...evidence.matchAll(INLINE_QUOTE)]
+		.map((match) => match[1] ?? "")
+		.filter((quote) => !SINGLE_NAME.test(quote.trim()));
+	return [evidence, ...inline].map((quote) => quote.replace(/^[ \t]*[+-](?=\s)/gm, ""));
+}
+
+function quoteHolds(content: string, evidence: string): boolean {
 	const needle = normalizeLine(evidence);
 	if (needle.length < MIN_EVIDENCE) return true;
 	const haystack = normalizeLine(content);
@@ -454,12 +523,15 @@ function significantTokens(text: string): string[] {
 function evidenceWarning(
 	finding: Finding,
 	readFile: (file: string) => string | null,
+	readBase?: (file: string) => string | null,
 ): { reason: AdjudicationWarningReason; detail?: string } | undefined {
 	const evidence = finding.evidence?.trim();
 	if (!evidence || normalizeLine(evidence).length < MIN_EVIDENCE) return undefined;
 	const content = safeRead(readFile, finding.file);
 	if (content === null) return undefined;
 	if (evidenceCorroborated(content, evidence)) return undefined;
+	const base = readBase ? safeRead(readBase, finding.file) : null;
+	if (base !== null && evidenceCorroborated(base, evidence)) return undefined;
 	return {
 		reason: "evidencia-nao-confirmada",
 		detail: `trecho citado não localizado em ${finding.file}`,
@@ -528,7 +600,7 @@ export function adjudicateReports(
 			// Conferência da evidência antes do escopo: arquivo fora do diff só
 			// sobrevive como propagação quando a evidência citada existe.
 			const warning = checkEvidence
-				? evidenceWarning(finding, options.readFile)
+				? evidenceWarning(finding, options.readFile, options.readBase)
 				: undefined;
 			// Sem evidência citada não há prova do consumidor: exigir a citação
 			// impede que leitura de vizinho vire "propagação".
@@ -536,6 +608,7 @@ export function adjudicateReports(
 			const rejection =
 				verdict ??
 				claim ??
+				noImpactRejection(finding) ??
 				line ??
 				(checkScope && !confirmed
 					? scopeRejection(finding, options.scope, deleted, corroborated)
@@ -604,6 +677,8 @@ function reasonLabel(reason: AdjudicationReason, count: number): string {
 			return `${count} de filtro sem prova`;
 		case "premissa-sem-prova":
 			return `${count} com premissa sem prova`;
+		case "sem-impacto-declarado":
+			return `${count} sem impacto declarado`;
 	}
 }
 

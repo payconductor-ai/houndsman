@@ -492,6 +492,18 @@ describe("evidenceCorroborated", () => {
 		expect(evidenceCorroborated(content, "return Scheduled;")).toBe(true);
 	});
 
+	test("citações por arquivo e linhas de diff corroboram, nome solto não", () => {
+		expect(
+			evidenceCorroborated(
+				content,
+				"schema.ts: `+ outraCoisa(inexistente)`; a.ts:1: `+ if (charges.every(isScheduled)) {`",
+			),
+		).toBe(true);
+		expect(
+			evidenceCorroborated(content, "`inventadoNoTexto(x, y)` em `isScheduled`"),
+		).toBe(false);
+	});
+
 	test("identificador inventado não corrobora", () => {
 		expect(evidenceCorroborated(content, "charges.some(isCanceled)")).toBe(false);
 	});
@@ -560,6 +572,35 @@ describe("adjudicateReports — anti-achado e inconclusivo", () => {
 				detail: "texto afirma que o código está correto e não aponta defeito",
 			},
 		]);
+	});
+
+	test("descarta o que declara não ter impacto, sem levar impacto real junto", () => {
+		const reasonOf = (over: Partial<Finding>) =>
+			adjudicateReports([report([finding({ line: 11, ...over })])], {
+				...options(),
+				isConfirmed: () => true,
+			}).rejected[0]?.reason;
+		expect(reasonOf({ impact: "Sem impacto funcional." })).toBe(
+			"sem-impacto-declarado",
+		);
+		expect(reasonOf({ action: "Nenhuma ação obrigatória." })).toBe(
+			"sem-impacto-declarado",
+		);
+		expect(reasonOf({ impact: "Erro 500. Sem perda de dados." })).toBeUndefined();
+		expect(
+			reasonOf({ impact: "Sem impacto hoje; falha com dois envios." }),
+		).toBeUndefined();
+	});
+
+	test("evidência de linha removida é conferida na base", () => {
+		const removed = finding({
+			line: 11,
+			evidence: "const antiga = calcular(total);",
+		});
+		const run = (readBase?: () => string) =>
+			adjudicateReports([report([removed])], { ...options(), readBase }).unverified;
+		expect(run()).toHaveLength(1);
+		expect(run(() => "const antiga = calcular(total);")).toHaveLength(0);
 	});
 
 	test("mesmo veredito com um defeito no texto é mantido", () => {

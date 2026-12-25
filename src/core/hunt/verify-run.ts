@@ -3,7 +3,8 @@
  * sobre os relatórios do staging e grava `verification.json`.
  */
 
-import { adjudicateReports } from "../adjudication";
+import { adjudicateReports, isPointless } from "../adjudication";
+import { AstParser } from "../ast/parser";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import type { HoundsmanConfig } from "../config";
 import { collectDismissals } from "../dismissal-memory";
@@ -12,9 +13,11 @@ import { RunArtifacts } from "../engine/run-artifacts";
 import { authorTextOf } from "../pr-context";
 import { ProjectConfig } from "../project-config";
 import type { Finding } from "../report-builder";
+import { SOURCE_PATHSPECS } from "../services/git-repository";
 import type { VerificationFile } from "../verification";
 import { findWatchdog } from "../watchdog-registry";
 import type { CostCap } from "./cost-cap";
+import { buildDossier, type CodeMatch, unchangedQuotes } from "./dossier";
 import {
 	FindingVerifier,
 	type FindingVerifierOptions,
@@ -23,7 +26,14 @@ import {
 
 export type VerifyRunOptions = Pick<
 	FindingVerifierOptions,
-	"runner" | "model" | "apiKeyEnv" | "apiKey" | "concurrency" | "timeoutMs" | "retries"
+	| "runner"
+	| "direct"
+	| "model"
+	| "apiKeyEnv"
+	| "apiKey"
+	| "concurrency"
+	| "timeoutMs"
+	| "retries"
 > & {
 	base: string;
 	head: string;
@@ -60,11 +70,16 @@ export async function verifyStagedFindings(
 			.manifestWatchdogs()
 			.flatMap((watchdog) => watchdog.chunks.map((chunk) => chunk.id)),
 	];
-	const { reports } = ctx.work.readFindings(ids);
+	const readFile = ctx.files.cachedReader();
+	// O finalize descarta estes de qualquer jeito: verificá-los só gastaria.
+	const reports = ctx.work.readFindings(ids).reports.map((report) => ({
+		...report,
+		findings: report.findings.filter((finding) => !isPointless(finding, readFile)),
+	}));
 	if (!reports.some((report) => report.findings.length > 0)) return null;
 
 	const project = new ProjectConfig(config);
-	const readFile = ctx.files.cachedReader();
+	const readBase = ctx.git.baseReader(options.base, options.head);
 	const scope = classification.changedScope ?? {};
 	const factsFor = (watchdogId: string): readonly string[] =>
 		findWatchdog(
@@ -77,12 +92,39 @@ export async function verifyStagedFindings(
 	const flagsOf = (watchdogId: string, finding: Finding): string[] => {
 		const result = adjudicateReports(
 			[{ watchdogId, reviewedFiles: [], skipped: [], findings: [finding] }],
-			{ scope, deleted: classification.deleted, readFile, factsFor },
+			{
+				scope,
+				deleted: classification.deleted,
+				readFile,
+				readBase,
+				factsFor,
+			},
 		);
-		return [...result.rejected, ...result.unverified].map(
-			(item) => SIGNAL[item.reason] ?? item.reason,
-		);
+		const known = unchangedQuotes(finding, { readFile, readBase });
+		return [
+			...[...result.rejected, ...result.unverified].map(
+				(item) => SIGNAL[item.reason] ?? item.reason,
+			),
+			...(known.length > 0
+				? [
+						`linhas citadas que já existiam iguais antes da PR: ${known
+							.slice(0, 3)
+							.map((line) => `\`${line.slice(0, 120)}\``)
+							.join(", ")}`,
+					]
+				: []),
+		];
 	};
+	const parser = new AstParser();
+	const headSha = ctx.git.resolveSha(options.head);
+	const search = (names: readonly string[]): readonly CodeMatch[] =>
+		ctx.git.searchWords(headSha, names, SOURCE_PATHSPECS);
+	const severityOf = (watchdogId: string, finding: Finding): string =>
+		(finding.ruleId &&
+			findWatchdog(config, watchdogId.replace(/\.\d+$/, ""))?.rules.find(
+				(rule) => rule.id === finding.ruleId,
+			)?.severity) ||
+		finding.severity;
 	const diff = ctx.git.collectDiff(options.base, options.head, {
 		maxPerFileChars: Number.POSITIVE_INFINITY,
 	});
@@ -117,6 +159,16 @@ export async function verifyStagedFindings(
 				? []
 				: collectDismissals(ctx.storage, ctx.review.repoKey),
 		flagsOf,
+		direct: options.direct,
+		dossierOf: (findings) =>
+			buildDossier(findings, {
+				readFile,
+				readBase,
+				parse: (file, content) => parser.parseFile(file, content),
+				search,
+			}),
+		isBlocking: (watchdogId, finding) =>
+			severityOf(watchdogId, finding) === "blocking",
 		costCap: options.costCap,
 		onEvent: options.onEvent,
 	});

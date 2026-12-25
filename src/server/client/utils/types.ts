@@ -51,8 +51,10 @@ export type Finding = {
 		verdict: string;
 		reason?: string;
 		proof?: string[];
-		/** As duas sessões discordaram: fica na lista "Sem acordo". */
+		/** As duas sessões discordaram: fica na lista "A conferir". */
 		disputed?: boolean;
+		/** Nenhuma sessão respondeu: segue na lista principal. */
+		unanswered?: boolean;
 		/** Limite do documento de requisitos que já descreve o problema. */
 		declaredLimit?: string;
 	};

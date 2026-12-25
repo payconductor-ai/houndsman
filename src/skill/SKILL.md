@@ -15,9 +15,9 @@ consolida tudo num relatório. O motor é o CLI **`houndsman`**; as regras do pr
 especialista por domínio · **finding** = um achado da revisão · **Jev** = pré-análise opcional.
 
 > **Duas etapas são obrigatórias em toda revisão:** o **modelo de intenção**
-> (`business-summary.json`) e o revisor de fluxo **`general`** (id reservado, sempre ativo).
+> (`business-summary.json`) e as **lentes** de fluxo dos domínios. O **`general`** (id reservado) só roda quando algo sobra entre eles.
 > O modelo vem da IA no prepare quando há chave; sem chave, um subagente (Passo 1.5) ou o
-> pré-passe maki o produz. Nenhum dos dois é configurável pelo usuário.
+> pré-passe maki o produz. Nenhum dos dois pode ser desligado.
 
 ## Capabilities
 

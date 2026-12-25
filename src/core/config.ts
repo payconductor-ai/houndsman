@@ -8,6 +8,7 @@
 
 import type { ModelPrices } from "./ai/pricing";
 import type { AstLanguage } from "./ast/types";
+import type { Lens } from "./lenses/lens";
 import { ProjectConfig } from "./project-config";
 import type { WatchdogDefinition } from "./types";
 
@@ -259,6 +260,8 @@ export type HoundsmanConfig<TId extends string = string> = {
 	 * do diff e no recorte do `general` — a primeira regra que casar vence.
 	 */
 	priorities?: readonly HoundsmanPriority[];
+	/** Lentes do projeto; mesmo `id` de uma do motor a substitui. */
+	lenses?: readonly Lens[];
 	/**
 	 * Fatos verificados do projeto (não são regras): vão para todos os briefs e
 	 * para o passo de intenção. Um achado que contrarie um fato não deve ser

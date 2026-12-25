@@ -6,6 +6,7 @@
  * falha é aberta: grupo sem resposta mantém os achados como `incerto`.
  */
 
+import { isBalanceError } from "../ai/errors";
 import type { ChangedScope } from "../changed-scope";
 import { formatRanges } from "../changed-scope";
 import { type Dismissal, similarDismissals } from "../dismissal-memory";
@@ -27,6 +28,7 @@ import {
 	settleVerdict,
 	type VerificationEntry,
 	type VerificationFile,
+	type VerificationPass,
 	verificationKey,
 } from "../verification";
 import { type CostCap, VERIFY_BUDGET } from "./cost-cap";
@@ -51,6 +53,10 @@ export const VERIFY_MAX_GROUP = 5;
 
 /** Ao contestar, achados do mesmo arquivo dividem a leitura do código. */
 const SECOND_MAX_GROUP = 4;
+/** Turnos da sessão que já recebe o código reunido: só falta achar o que não coube. */
+const DOSSIER_TURNS = 14;
+/** Na chamada sem ferramentas, grupo grande alonga o raciocínio até cortar a resposta. */
+const DIRECT_MAX_GROUP = 3;
 
 /** Teto do argumento de uma sessão repassado à próxima. */
 const MAX_ARGUMENT_CHARS = 1_500;
@@ -99,6 +105,12 @@ export type FindingVerifierOptions = {
 	memory?: readonly Dismissal[];
 	/** Sinais determinísticos sobre o achado (escopo, ausência sem prova…). */
 	flagsOf?: (watchdogId: string, finding: Finding) => readonly string[];
+	/** Chamada sem ferramentas; com `dossierOf`, faz a primeira análise. */
+	direct?: MakiProcessRunner;
+	/** Código que decide os achados de um grupo. */
+	dossierOf?: (findings: readonly Finding[]) => Promise<string>;
+	/** Achado que bloqueia a PR (default: pela severidade). */
+	isBlocking?: (watchdogId: string, finding: Finding) => boolean;
 	/** Contesta a primeira conclusão em uma sessão nova (default: sim). */
 	secondPass?: boolean;
 	/** Teto de custo da revisão: sem saldo, o achado segue para a triagem. */
@@ -137,6 +149,7 @@ function splitGroup(
 export function parseGroups(
 	raw: unknown,
 	items: readonly VerifyItem[],
+	max = VERIFY_MAX_GROUP,
 ): VerifyItem[][] | null {
 	if (typeof raw !== "object" || raw === null) return null;
 	const groups = (raw as Record<string, unknown>).groups;
@@ -152,11 +165,21 @@ export function parseGroups(
 			pending.delete(item.id);
 			members.push(item);
 		}
-		if (members.length > 0) result.push(...splitGroup(members));
+		if (members.length > 0) result.push(...splitGroup(members, max));
 	}
 	for (const item of pending.values()) result.push([item]);
 	return result;
 }
+
+/** Junta os achados do mesmo problema antes de verificar. */
+const GROUPING = "agrupar";
+
+/** Nome da etapa no relatório de custo. */
+const PASS_NAME: Record<VerifyMode, string> = {
+	first: "analisar",
+	attack: "contestar mantidos",
+	defend: "contestar retirados",
+};
 
 /** Achados de uma sessão e o papel dela. */
 type VerifyBatch = { items: readonly VerifyItem[]; mode: VerifyMode };
@@ -172,8 +195,9 @@ function severityRank(batch: VerifyBatch): number {
 	);
 }
 
+/** Tira o achado da lista principal: antes disso, outra sessão contesta. */
 function isRemoval(entry: VerificationEntry): boolean {
-	return REMOVAL_VERDICTS.has(entry.verdict);
+	return entry.verdict === "pre-existente" || REMOVAL_VERDICTS.has(entry.verdict);
 }
 
 /** O que a sessão concluiu, para a próxima contestar. */
@@ -189,7 +213,7 @@ function argumentOf(entry: VerificationEntry): string {
  *
  * Divergência não tem desempate. Nas medições, o grupo contestado tinha tanto
  * defeito real quanto o confirmado, e uma terceira sessão descartava os dois. Ele
- * vai para a lista "Sem acordo", com os dois argumentos.
+ * vai para a lista "A conferir", com os dois argumentos.
  */
 export function settleVotes(
 	first: VerificationEntry,
@@ -200,7 +224,9 @@ export function settleVotes(
 	if (removals.length === 2) return first;
 	const link = first.duplicateOf ? { duplicateOf: first.duplicateOf } : {};
 	if (removals.length === 0) {
-		if (first.verdict !== "incerto" || second.unanswered) return first;
+		if (first.verdict !== "incerto") return first;
+		// A dúvida era para a segunda sessão resolver; sem ela, falta verificar.
+		if (second.unanswered) return { ...first, unanswered: true };
 		return { ...second, ...link };
 	}
 	return {
@@ -211,6 +237,7 @@ export function settleVotes(
 		trigger: undefined,
 		// Sessão que caiu não é opinião contrária: o achado segue na triagem.
 		disputed: !first.unanswered && !second.unanswered,
+		...(first.unanswered || second.unanswered ? { unanswered: true } : {}),
 		reason: `Sem acordo entre as sessões. ${argumentOf(first)} | ${argumentOf(second)}`,
 		proof: [],
 	};
@@ -222,6 +249,10 @@ export class FindingVerifier {
 	private costUsd = 0;
 	private numTurns = 0;
 	private failedGroups = 0;
+	/** Motivo que impede qualquer nova chamada (conta sem saldo). */
+	private halted?: string;
+	private readonly passes: Record<string, VerificationPass> = {};
+	private readonly dossiers = new Map<string, Promise<string>>();
 
 	constructor(options: FindingVerifierOptions) {
 		this.options = options;
@@ -246,16 +277,19 @@ export class FindingVerifier {
 				findings: items.length,
 				groups: groups.length,
 				failedGroups: this.failedGroups,
+				...(this.halted ? { halted: this.halted } : {}),
 				costUsd: this.costUsd,
 				durationMs: Date.now() - started,
 				numTurns: this.numTurns,
+				passes: this.passes,
 			},
 		};
 	}
 
 	/**
-	 * Nenhum achado sai da triagem pelo voto de uma sessão só: uma segunda sessão
-	 * nova contesta a conclusão da primeira, nos dois sentidos.
+	 * Nenhum achado sai da triagem pelo voto de uma sessão só: uma segunda sessão nova
+	 * contesta toda retirada. Do que foi mantido, ela só revê o que ainda está em
+	 * aberto e o que bloqueia a PR: nos demais, o voto dela não mudaria a lista.
 	 */
 	private async reconsider(
 		items: readonly VerifyItem[],
@@ -266,6 +300,10 @@ export class FindingVerifier {
 		for (const item of items) {
 			const entry = entries.get(verificationKey(item.finding));
 			if (!entry) continue;
+			const isBlocking =
+				this.options.isBlocking?.(item.watchdogId, item.finding) ??
+				item.finding.severity === "blocking";
+			if (entry.verdict === "confirmado" && !isBlocking) continue;
 			const list = isRemoval(entry) ? removed : kept;
 			list.push({ ...item, previous: argumentOf(entry) });
 		}
@@ -302,6 +340,9 @@ export class FindingVerifier {
 					waiting--,
 					mode === "first" ? FIRST_PASS_SHARE : 1,
 				);
+				if (this.halted) {
+					return this.entriesOf(items, [], { ok: false, error: this.halted });
+				}
 				if (costCap?.allows(stage) === false) {
 					return this.entriesOf(items, [], {
 						ok: false,
@@ -373,17 +414,56 @@ export class FindingVerifier {
 	private async group(items: VerifyItem[]): Promise<VerifyItem[][]> {
 		if (items.length < MIN_TO_GROUP) return items.map((item) => [item]);
 		const result = await this.ask(
+			GROUPING,
+			this.options.direct ?? this.options.runner,
 			renderGroupingPrompt(items),
 			makiTurnBudget("resume"),
 		);
 		const raw = result.ok ? extractJsonObject(result.text) : null;
-		return parseGroups(raw, items) ?? groupByFile(items);
+		const max =
+			this.options.direct && this.options.dossierOf
+				? DIRECT_MAX_GROUP
+				: VERIFY_MAX_GROUP;
+		return parseGroups(raw, items, max) ?? groupByFile(items, max);
 	}
 
+	/**
+	 * Com o dossiê em mãos, a primeira análise e a contestação das retiradas são chamadas
+	 * sem ferramentas; se uma falhar, o grupo segue para uma sessão normal. O que ficou em
+	 * aberto ou bloqueia a PR vai sempre para a sessão, que pode buscar o que faltou.
+	 */
 	private async verifyGroup(
 		group: readonly VerifyItem[],
 		mode: VerifyMode,
 		maxCostUsd: number,
+	): Promise<{ ok: true; verdicts: RawVerdict[] } | { ok: false; error: string }> {
+		const dossier = await this.dossierFor(group);
+		const { direct, runner } = this.options;
+		if (mode !== "attack" && direct && dossier) {
+			const outcome = await this.askGroup(group, mode, maxCostUsd, dossier, direct);
+			if (outcome.ok || this.halted) return outcome;
+		}
+		return this.askGroup(group, mode, maxCostUsd, dossier, runner);
+	}
+
+	/** Dossiê do grupo; sem ele a sessão procura o código sozinha. */
+	private dossierFor(group: readonly VerifyItem[]): Promise<string> {
+		const { dossierOf } = this.options;
+		if (!dossierOf) return Promise.resolve("");
+		const key = group.map((item) => item.id).join();
+		const known = this.dossiers.get(key);
+		if (known) return known;
+		const dossier = dossierOf(group.map((item) => item.finding)).catch(() => "");
+		this.dossiers.set(key, dossier);
+		return dossier;
+	}
+
+	private async askGroup(
+		group: readonly VerifyItem[],
+		mode: VerifyMode,
+		maxCostUsd: number,
+		dossier: string,
+		runner: MakiProcessRunner,
 	): Promise<{ ok: true; verdicts: RawVerdict[] } | { ok: false; error: string }> {
 		const files = [
 			...new Set(group.map((item) => normalizeFindingPath(item.finding.file))),
@@ -399,17 +479,29 @@ export class FindingVerifier {
 			}),
 			diff: this.diffFor(files),
 			mode,
+			dossier,
+			tools: runner !== this.options.direct,
 		});
-		const maxTurns = makiTurnBudget("verify", { files: group.length });
+		const maxTurns = dossier
+			? DOSSIER_TURNS
+			: makiTurnBudget("verify", { files: group.length });
 		let error = "";
-		for (let attempt = 0; attempt <= this.options.retries; attempt++) {
+		// A chamada direta não insiste: quem falha nela segue para a sessão com ferramentas.
+		const retries = runner === this.options.direct ? 0 : this.options.retries;
+		for (let attempt = 0; attempt <= retries; attempt++) {
 			const result = await this.ask(
+				PASS_NAME[mode],
+				runner,
 				attempt === 0 ? prompt : `${prompt}\n${renderVerifyRetry(error)}`,
 				maxTurns,
 				maxCostUsd,
 			);
 			if (!result.ok) {
 				error = result.error;
+				if (isBalanceError(error)) {
+					this.halted = "a conta do provedor de IA está sem saldo.";
+					return { ok: false, error: this.halted };
+				}
 				// Estourou o limite de turnos: repetir custaria o mesmo.
 				if (result.exhausted) break;
 				continue;
@@ -487,6 +579,8 @@ export class FindingVerifier {
 	}
 
 	private async ask(
+		pass: string,
+		runner: MakiProcessRunner,
 		prompt: string,
 		maxTurns: number,
 		maxCostUsd?: number,
@@ -494,7 +588,7 @@ export class FindingVerifier {
 		{ ok: true; text: string } | { ok: false; error: string; exhausted: boolean }
 	> {
 		const { options } = this;
-		const result = await options.runner.run({
+		const result = await runner.run({
 			prompt,
 			cwd: options.root,
 			model: options.model,
@@ -503,8 +597,12 @@ export class FindingVerifier {
 			timeoutMs: options.timeoutMs,
 			maxTurns,
 			maxCostUsd,
+			isSimple: pass === GROUPING,
 		});
-		this.track(result.metrics);
+		this.track(
+			runner === options.direct ? `${pass} (sem ferramentas)` : pass,
+			result.metrics,
+		);
 		return result.ok
 			? { ok: true, text: result.text }
 			: {
@@ -514,9 +612,24 @@ export class FindingVerifier {
 				};
 	}
 
-	private track(metrics: MakiRunMetrics): void {
+	private track(pass: string, metrics: MakiRunMetrics): void {
 		this.costUsd += metrics.costUsd ?? 0;
 		this.numTurns += metrics.numTurns ?? 0;
+		this.passes[pass] ??= {
+			sessions: 0,
+			costUsd: 0,
+			numTurns: 0,
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+		};
+		const total = this.passes[pass];
+		total.sessions++;
+		total.costUsd += metrics.costUsd ?? 0;
+		total.numTurns += metrics.numTurns ?? 0;
+		total.inputTokens += metrics.usage?.inputTokens ?? 0;
+		total.outputTokens += metrics.usage?.outputTokens ?? 0;
+		total.cacheReadTokens += metrics.usage?.cacheReadInputTokens ?? 0;
 	}
 
 	private emit(event: VerifyEvent): void {

@@ -73,6 +73,9 @@ export const DEFAULT_HUNT_TIMEOUT_MS = 900_000;
 export const DEFAULT_BRIEF_SNIPPET_CHARS = 24_000;
 export const DEFAULT_BRIEF_SNIPPET_CHARS_PER_FILE = 4_000;
 
+/** Domínio com lentes: os arquivos delas precisam do patch inteiro, como no revisor de fluxo. */
+export const LENS_BRIEF_SNIPPET_CHARS = 48_000;
+
 /** Mesmos limites para o revisor de fluxo (`general`), que vê todos os arquivos. */
 export const GENERAL_BRIEF_SNIPPET_CHARS = 80_000;
 export const GENERAL_BRIEF_SNIPPET_CHARS_PER_FILE = 24_000;

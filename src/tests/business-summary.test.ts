@@ -361,7 +361,7 @@ describe("política de severidade (lógica/domínio)", () => {
 describe("watchdog general", () => {
 	test("resolvido como built-in mesmo sem config", () => {
 		const definition = findWatchdog(fakeHoundsmanConfig, GENERAL_WATCHDOG_ID);
-		expect(definition?.name).toContain("Lógica");
+		expect(definition?.name).toContain("Fronteiras");
 		expect(definition?.allowEmergentFindings).toBe(true);
 		expect(definition?.fallback).toBe(false);
 	});

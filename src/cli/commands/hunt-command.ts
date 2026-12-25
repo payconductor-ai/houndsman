@@ -7,6 +7,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { ModelFactory } from "../../core/ai/model-factory";
 import { preparationCostUsd, priceOf } from "../../core/ai/pricing";
 import { runContextCommand } from "../../core/commands/context";
 import { parseReviewArgs } from "../../core/commands/review";
@@ -15,6 +16,7 @@ import { churnOf } from "../../core/domain/budget";
 import type { ReviewContext } from "../../core/engine/review-context";
 import { resolveReviewWorkspace } from "../../core/engine/review-workspace";
 import { CostCap, costLimitFor } from "../../core/hunt/cost-cap";
+import { DirectRunner } from "../../core/hunt/direct-runner";
 import type { VerifyEvent } from "../../core/hunt/finding-verifier";
 import { type HuntEvent, HuntRunner } from "../../core/hunt/hunt-runner";
 import {
@@ -25,11 +27,13 @@ import {
 	resolveMakiBinary,
 	uninstallMaki,
 } from "../../core/hunt/maki-install";
+import type { MakiModel } from "../../core/hunt/maki-model";
 import {
 	houndsmanKeyEnvFor,
 	requireMakiModel,
 	resolveMakiModel,
 } from "../../core/hunt/maki-model";
+import type { MakiProcessRunner } from "../../core/hunt/maki-runner";
 import { SpawnMakiRunner } from "../../core/hunt/maki-runner";
 import { verifyStagedFindings } from "../../core/hunt/verify-run";
 import { formatDuration, type LoggerLike, ProgressBoard } from "../../core/logging";
@@ -409,6 +413,7 @@ export class HuntCommand implements Command {
 							retries,
 							memory: project.huntMemory && !parser.has("--no-memory"),
 							runner: maki,
+							direct: directRunnerFor(project, model, costCap),
 							costCap,
 							onEvent: (event) => logVerifyEvent(event, context.logger),
 						},
@@ -496,6 +501,7 @@ export class HuntCommand implements Command {
 							priceOf(model.spec, project.ai.prices),
 						),
 					),
+					direct: directRunnerFor(project, model, costCap),
 					costCap,
 					onEvent: (event) => logVerifyEvent(event, context.logger),
 				});
@@ -631,6 +637,11 @@ export class HuntCommand implements Command {
 			case "start":
 				board.add(event.watchdogId, "revisando");
 				return;
+			case "lenses":
+				logger.warn(
+					`${event.watchdogId}: ${event.unresolved.length} resposta(s) de lente sem conclusão:\n${event.unresolved.map((item) => `  - ${item}`).join("\n")}`,
+				);
+				return;
 			case "checklist":
 				if (event.status === "start") {
 					logger.step(
@@ -729,6 +740,26 @@ function costCapFor(
 		nonNegative(parser.value("--max-cost")) ??
 			costLimitFor(lines, project.huntMaxCostUsd),
 		{ preparationUsd: preparationCostUsd(read("ai-usage.json"), project.ai.prices) },
+	);
+}
+
+/**
+ * Chamada sem agente para a verificação. Só existe quando o harness usa o provider já
+ * configurado para IA; com outro provider, a verificação inteira fica no maki.
+ */
+function directRunnerFor(
+	project: ProjectConfig,
+	model: MakiModel,
+	costCap: CostCap,
+): MakiProcessRunner | undefined {
+	const factory = new ModelFactory(project);
+	if (!factory.isConfigured || model.provider !== factory.provider) return undefined;
+	const modelId = model.spec.slice(model.provider.length + 1);
+	return costCap.meter(
+		new DirectRunner(
+			() => factory.create({ model: modelId }),
+			priceOf(model.spec, project.ai.prices),
+		),
 	);
 }
 

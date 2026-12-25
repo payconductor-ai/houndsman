@@ -64,6 +64,8 @@ export type ReviewScope =
 			 */
 			patch: Map<string, string>;
 			reviewedFrom?: string;
+			/** Versão anterior usada no delta da árvore sintática. */
+			astBase: string;
 			/** Fatos/delta por arquivo alterado (quando o AST está habilitado). */
 			ast?: Map<string, AstAnalysis>;
 	  };
@@ -163,6 +165,7 @@ export class ReviewScopeResolver {
 				diff,
 				patch: diff.byFile,
 				ast,
+				astBase: baseRef,
 				classification: {
 					...result,
 					headSha,
@@ -219,6 +222,7 @@ export class ReviewScopeResolver {
 			patch: diff.byFile,
 			reviewedFrom: prevSha,
 			ast,
+			astBase: prevSha,
 		};
 	}
 

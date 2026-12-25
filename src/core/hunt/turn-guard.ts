@@ -13,6 +13,9 @@ import type { MakiJsonOutput } from "./maki-runner";
 /** Turnos concedidos para responder depois da interrupção. */
 const CONCLUDE_TURNS = 3;
 
+/** Pedidos de conclusão por sessão: o segundo cobre o que a interrupção atrasada cancelou. */
+const MAX_CONCLUDE_REQUESTS = 2;
+
 const CONCLUDE_PROMPT = [
 	"O limite de exploração desta sessão acabou. Não use mais ferramentas.",
 	"Responda agora, no formato JSON pedido, só com o que você já comprovou.",
@@ -45,6 +48,7 @@ export class TurnGuard {
 	private phase: Phase = "explore";
 	private turns = 0;
 	private requests = 0;
+	private concludeRequests = 0;
 	private readonly results: MakiJsonOutput[] = [];
 	private readonly maxTurns: number;
 	private readonly spend?: SpendLimit;
@@ -143,9 +147,21 @@ export class TurnGuard {
 
 	private onResult(result: MakiJsonOutput): GuardStep {
 		this.results.push(result);
-		const answered = result.is_error !== true && Boolean(result.result?.trim());
+		const text = result.result?.trim() ?? "";
 		// A resposta pode chegar junto com a interrupção: ela vale.
-		if (this.phase !== "interrupting" || answered) return { end: true };
+		if (result.is_error !== true && text) return { end: true };
+		// O maki às vezes para sozinho no limite, sem texto. Com texto, o erro é real
+		// (API, credencial) e pedir a conclusão só repetiria a falha.
+		const stopped = this.phase === "explore" && this.turns > 0 && !text;
+		// Se as ferramentas do último turno terminam antes da interrupção, ela fica
+		// pendente e cancela o pedido de conclusão, que volta sem turno e sem texto.
+		const cancelled =
+			this.phase === "concluding" &&
+			this.turns === 0 &&
+			!text &&
+			this.concludeRequests < MAX_CONCLUDE_REQUESTS;
+		if (this.phase !== "interrupting" && !stopped && !cancelled) return { end: true };
+		this.concludeRequests++;
 		this.phase = "concluding";
 		this.turns = 0;
 		return { send: userMessage(CONCLUDE_PROMPT) };

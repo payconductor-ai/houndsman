@@ -150,7 +150,7 @@ A severidade é **derivada**, não escolhida pelo watchdog:
 
 ## Findings emergentes (obrigatórios no `general`)
 
-O watchdog `general` (id reservado, sempre ativo) **deve** reportar gaps de lógica e domínio
+O watchdog `general` (id reservado, ativo quando algo sobra entre domínios) **deve** reportar gaps de lógica e domínio
 que não correspondem a uma regra explícita, usando os prefixos reservados:
 
 - `Lógica: <descrição>` — nome/contrato vs comportamento, fluxos, estados, bordas.

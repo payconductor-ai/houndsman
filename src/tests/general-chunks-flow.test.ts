@@ -74,6 +74,15 @@ function writeReport(path: string, report: unknown): void {
 	writeFileSync(path, `${JSON.stringify(report, null, 2)}\n`);
 }
 
+/** Sem domínio que cubra os arquivos, eles vão todos para o `general`, que se divide. */
+const ownerlessConfig = {
+	...fakeHoundsmanConfig,
+	watchdogs: {
+		...fakeHoundsmanConfig.watchdogs,
+		alpha: { ...fakeHoundsmanConfig.watchdogs.alpha, classify: [{ value: "^$" }] },
+	},
+};
+
 describe("general fatiado (prepare/finalize)", () => {
 	test("grava briefs por grupo, junta relatórios e cobra cobertura", async () => {
 		const repo = makeBigRepo();
@@ -97,7 +106,7 @@ describe("general fatiado (prepare/finalize)", () => {
 			};
 
 			let ctx = reviewContext(storage, record);
-			await prepare(ctx, fakeHoundsmanConfig, opts);
+			await prepare(ctx, ownerlessConfig, opts);
 
 			const plan = ctx.work.readChunks<GeneralPlan>();
 			expect(plan?.chunked).toBe(true);
@@ -147,7 +156,7 @@ describe("general fatiado (prepare/finalize)", () => {
 			});
 
 			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
-			finalize(ctx, fakeHoundsmanConfig, opts);
+			finalize(ctx, ownerlessConfig, opts);
 			expect(storage.getReview(record.id)?.status).toBe("review_done");
 
 			const resume =
@@ -186,7 +195,7 @@ describe("general fatiado (prepare/finalize)", () => {
 				noJev: true,
 			};
 			const ctx = reviewContext(storage, record);
-			await prepare(ctx, fakeHoundsmanConfig, opts);
+			await prepare(ctx, ownerlessConfig, opts);
 			const chunks = ctx.work.readChunks<GeneralPlan>()?.chunks ?? [];
 			const [first] = chunks;
 			if (!first?.files[0]) throw new Error("grupo");
@@ -243,6 +252,7 @@ describe("general fatiado (prepare/finalize)", () => {
 								id,
 								verdict: id === "v1" ? "refutado" : "confirmado",
 								reason: "conferido",
+								origin: "novo",
 								trigger: {
 									at: `${first.files[0]}:60`,
 									quote: `export const value${index}_59 =`,
@@ -258,7 +268,7 @@ describe("general fatiado (prepare/finalize)", () => {
 					}),
 				}),
 			} as MakiProcessRunner;
-			const verification = await verifyStagedFindings(ctx, fakeHoundsmanConfig, {
+			const verification = await verifyStagedFindings(ctx, ownerlessConfig, {
 				base: repo.base,
 				head: "HEAD",
 				runner,
@@ -273,7 +283,7 @@ describe("general fatiado (prepare/finalize)", () => {
 
 			finalize(
 				reviewContext(storage, storage.getReview(record.id) ?? record),
-				fakeHoundsmanConfig,
+				ownerlessConfig,
 				opts,
 			);
 			const state = Object.values(storage.readFindings(record.id)?.findings ?? {});
@@ -324,7 +334,7 @@ describe("general fatiado (prepare/finalize)", () => {
 			};
 
 			let ctx = reviewContext(storage, record);
-			await prepare(ctx, fakeHoundsmanConfig, opts);
+			await prepare(ctx, ownerlessConfig, opts);
 			const plan = ctx.work.readChunks<GeneralPlan>();
 			const chunks = plan?.chunks ?? [];
 
@@ -354,7 +364,7 @@ describe("general fatiado (prepare/finalize)", () => {
 			});
 
 			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
-			expect(() => finalize(ctx, fakeHoundsmanConfig, opts)).toThrow(
+			expect(() => finalize(ctx, ownerlessConfig, opts)).toThrow(
 				/Cobertura incompleta/,
 			);
 			expect(storage.getReview(record.id)?.status).toBe("reviewing");
@@ -388,7 +398,7 @@ describe("general fatiado (prepare/finalize)", () => {
 			};
 
 			let ctx = reviewContext(storage, record);
-			await prepare(ctx, fakeHoundsmanConfig, opts);
+			await prepare(ctx, ownerlessConfig, opts);
 			const chunks = ctx.work.readChunks<GeneralPlan>()?.chunks ?? [];
 
 			// Primeiro grupo declara quase tudo em `skipped` (com motivo, portanto
@@ -419,7 +429,7 @@ describe("general fatiado (prepare/finalize)", () => {
 			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
 			// A revisão **conclui** com aviso: os achados já foram encontrados e
 			// travar no fim por `skipped` alto não ajuda ninguém.
-			const result = finalize(ctx, fakeHoundsmanConfig, opts);
+			const result = finalize(ctx, ownerlessConfig, opts);
 			expect(result.messages.join("\n")).toContain("Cobertura frágil");
 			expect(storage.getReview(record.id)?.status).toBe("review_done");
 
@@ -462,14 +472,26 @@ describe("general fatiado (prepare/finalize)", () => {
 			};
 
 			let ctx = reviewContext(storage, record);
-			await prepare(ctx, fakeHoundsmanConfig, opts);
+			await prepare(ctx, ownerlessConfig, opts);
 			const chunks = ctx.work.readChunks<GeneralPlan>()?.chunks ?? [];
 			for (const chunk of chunks) {
 				writeReport(ctx.work.findingFile(chunk.id), {
 					watchdogId: chunk.id,
 					reviewedFiles: [...chunk.files, ...chunk.skim],
 					skipped: [],
-					findings: [],
+					findings:
+						chunk.index === 1
+							? [
+									{
+										rule: "Promover: não usar console em produção",
+										severity: "attention",
+										file: chunk.files[0],
+										line: 1,
+										message: "Log de debug no caminho de produção.",
+										action: "Remover o log.",
+									},
+								]
+							: [],
 				});
 			}
 			writeReport(ctx.work.findingFile("general"), {
@@ -478,34 +500,19 @@ describe("general fatiado (prepare/finalize)", () => {
 				skipped: [],
 				findings: [],
 			});
-			writeReport(ctx.work.findingFile("alpha"), {
-				watchdogId: "alpha",
-				reviewedFiles: chunks.flatMap((chunk) => chunk.files),
-				skipped: [],
-				findings: [
-					{
-						rule: "Promover: não usar console em produção",
-						severity: "attention",
-						file: chunks[0]?.files[0] ?? "src/alpha/file0.ts",
-						line: 1,
-						message: "Log de debug no caminho de produção.",
-						action: "Remover o log.",
-					},
-				],
-			});
 			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
-			const result = finalize(ctx, fakeHoundsmanConfig, opts);
+			const result = finalize(ctx, ownerlessConfig, opts);
 			expect(result.blockers + result.attention).toBeGreaterThan(0);
 
 			// Re-executar substituiria o resultado (26 achados → 21, na prática).
 			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
 			await expect(
-				prepare(ctx, fakeHoundsmanConfig, { ...opts, full: true }),
+				prepare(ctx, ownerlessConfig, { ...opts, full: true }),
 			).rejects.toThrow(/já foi finalizada/);
 
 			// `--force` é a saída explícita para re-executar a mesma variante.
 			ctx = reviewContext(storage, storage.getReview(record.id) ?? record);
-			const forced = await prepare(ctx, fakeHoundsmanConfig, {
+			const forced = await prepare(ctx, ownerlessConfig, {
 				...opts,
 				full: true,
 				force: true,

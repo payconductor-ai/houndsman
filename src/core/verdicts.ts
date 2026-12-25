@@ -17,12 +17,16 @@ export const VERDICTS = [
 ] as const;
 export type Verdict = (typeof VERDICTS)[number];
 
-/** Vereditos que retiram o achado da triagem (sempre com prova conferida). */
+/**
+ * Vereditos que retiram o achado da triagem (sempre com prova conferida).
+ *
+ * `pre-existente` fica de fora: "já era assim" descreve a base, não absolve a PR, e nas
+ * medições um em cada quatro desses achados tinha sido aceito por quem revisou.
+ */
 export const REMOVAL_VERDICTS: ReadonlySet<Verdict> = new Set<Verdict>([
 	"refutado",
 	"sem-impacto",
 	"planejado",
-	"pre-existente",
 	"intencional",
 ]);
 
@@ -60,17 +64,36 @@ export type FindingVerification = {
 	proof?: string[];
 	/** Uma sessão manteve e a outra retirou: fica fora da triagem principal. */
 	disputed?: boolean;
+	/** Nenhuma sessão respondeu: não é uma dúvida, falta verificar. */
+	unanswered?: boolean;
 	/** O autor já declara este problema como limite (`arquivo:linha` do documento). */
 	declaredLimit?: string;
 };
 
-/** `true` quando o achado espera na lista "Sem acordo" (ninguém decidiu ainda). */
-export function isDisputed(finding: {
+/**
+ * `true` quando o verificador analisou e a decisão é de quem revisa: as sessões
+ * discordaram, nenhuma fechou o caso ou o defeito já existia. Achado que ficou sem
+ * análise não entra aqui.
+ */
+export function isInconclusive(
+	verification:
+		| Pick<FindingVerification, "verdict" | "disputed" | "unanswered">
+		| undefined,
+): boolean {
+	return (
+		verification?.disputed === true ||
+		verification?.verdict === "pre-existente" ||
+		(verification?.verdict === "incerto" && !verification.unanswered)
+	);
+}
+
+/** `true` quando o achado espera na lista "A conferir" (ninguém decidiu ainda). */
+export function isUnproven(finding: {
 	verification?: FindingVerification;
 	decision?: string;
 }): boolean {
 	return (
-		finding.verification?.disputed === true &&
+		isInconclusive(finding.verification) &&
 		(finding.decision ?? "pending") === "pending"
 	);
 }

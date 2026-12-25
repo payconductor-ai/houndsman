@@ -15,6 +15,7 @@ import {
 	speculativeActions,
 	speculativeMessage,
 } from "../adjudication";
+import { preparationCostUsd } from "../ai/pricing";
 import { GENERAL_WATCHDOG_ID } from "../builtins";
 import { summarizeBusiness } from "../business-summary";
 import type { HoundsmanConfig } from "../config";
@@ -22,7 +23,7 @@ import { allowedSkipped, skippedIsFragile } from "../defaults";
 import { declaredFilePath, occurrenceKey } from "../finding-identity";
 import { buildStateFromFindings, type FindingsStateFile } from "../findings-state";
 import { syncResolvedThreads } from "../github-review";
-import { costCapNote } from "../hunt/cost-cap";
+import { costCapNote, costSummary } from "../hunt/cost-cap";
 import type { JevCandidatesFile } from "../jev";
 import {
 	displayPath,
@@ -53,7 +54,7 @@ import { writeRunStatus } from "../run-status";
 import { systemClock } from "../services/clock";
 import { anchorReports, severityAnchoringMessages } from "../severity";
 import type { Rule } from "../types";
-import { isDisputed } from "../verdicts";
+import { isUnproven } from "../verdicts";
 import {
 	applyVerification,
 	verificationIndex,
@@ -276,7 +277,7 @@ export class FinalizePipeline {
 		if (status !== "reviewing") {
 			const state = ctx.storage.readFindings(ctx.review.id);
 			const present = Object.values(state?.findings ?? {}).filter(
-				(finding) => finding.present && !isDisputed(finding),
+				(finding) => finding.present && !isUnproven(finding),
 			);
 			return {
 				reportPath: ctx.storage.location(ctx.review.id),
@@ -340,6 +341,7 @@ export class FinalizePipeline {
 			scope: classification.changedScope ?? {},
 			deleted: classification.deleted,
 			readFile,
+			readBase: ctx.git.baseReader(opts.base, opts.head),
 			checkScope: project.adjudicationScope,
 			checkEvidence: project.adjudicationEvidence,
 			factsFor: (watchdogId) => {
@@ -356,13 +358,20 @@ export class FinalizePipeline {
 		const verified = applyVerification(adjudicated.reports, verification);
 		const verifiedNote = verificationMessage(verification, verified.removed);
 		if (verifiedNote) messages.push(verifiedNote);
-		if (verification && verification.totals.failedGroups > 0) {
+		if (verification?.totals.halted) {
+			messages.push(
+				`⚠️ Verificação interrompida: ${verification.totals.halted} Os achados sem análise seguem na triagem.`,
+			);
+		} else if (verification && verification.totals.failedGroups > 0) {
 			messages.push(
 				`Verificação incompleta: ${verification.totals.failedGroups} sessão(ões) sem resposta — na falta de um voto, o achado segue na triagem.`,
 			);
 		}
-		const costNote = costCapNote(this.huntReport());
+		const huntReport = this.huntReport();
+		const costNote = costCapNote(huntReport);
 		if (costNote) messages.push(costNote);
+		const cost = costSummary(huntReport, this.preparationCost());
+		messages.push(`Custo: ${cost}.`);
 		const evidenceNote = evidenceWarningMessage(adjudicated);
 		if (evidenceNote) messages.push(evidenceNote);
 		const propagation = propagationMessage(adjudicated.propagations);
@@ -574,10 +583,10 @@ export class FinalizePipeline {
 		const undiscarded = merged.filter(
 			(finding) => stateOf(finding)?.decision !== "ignore",
 		);
-		// Sem acordo entre as sessões: lista própria, fora do veredito.
+		// O que o verificador não provou: lista própria, fora do veredito.
 		const waiting = (finding: MergedFinding) =>
-			isDisputed(stateOf(finding) ?? finding);
-		const disputed = undiscarded.filter(waiting);
+			isUnproven(stateOf(finding) ?? finding);
+		const unproven = undiscarded.filter(waiting);
 		const reported = undiscarded.filter((finding) => !waiting(finding));
 		const reportedReports = reports.map((report) => ({
 			...report,
@@ -681,7 +690,7 @@ export class FinalizePipeline {
 				business,
 				classification,
 				findings: reported,
-				disputed,
+				unproven,
 				technical,
 				domains,
 				funnel: {
@@ -697,6 +706,7 @@ export class FinalizePipeline {
 					detail: item.detail,
 				})),
 				candidates: jev.available ? jev.candidates : undefined,
+				cost,
 				costNote: costNote ?? undefined,
 			}),
 		});
@@ -710,9 +720,9 @@ export class FinalizePipeline {
 		messages.push(
 			`Resumo: ${REVIEW_RESUME_FILE} — ${blockers} bloqueante(s), ${attention} atenção.`,
 		);
-		if (disputed.length > 0) {
+		if (unproven.length > 0) {
 			messages.push(
-				`Sem acordo: ${disputed.length} achado(s) em lista separada, fora da contagem acima.`,
+				`A conferir: ${unproven.length} achado(s) não provados em lista separada, fora da contagem acima.`,
 			);
 		}
 		messages.push("→ houndsman resume");
@@ -827,6 +837,21 @@ export class FinalizePipeline {
 			attention,
 			messages,
 		};
+	}
+
+	/** Custo das chamadas de IA do prepare. */
+	private preparationCost(): number | undefined {
+		const { storage, review } = this.ctx;
+		try {
+			return preparationCostUsd(
+				JSON.parse(
+					storage.readArtifact(review.id, "ai-usage.json")?.content ?? "null",
+				),
+				this.config.ai?.prices,
+			);
+		} catch {
+			return undefined;
+		}
 	}
 
 	/** Relatório do harness desta rodada; o de uma rodada anterior não vale. */
