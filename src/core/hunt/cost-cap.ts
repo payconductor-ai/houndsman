@@ -28,8 +28,11 @@ const SESSION_USD = 0.03;
  */
 const MAX_SLACK = 3;
 
-/** Parte do teto separada para a verificação, que é o que mais corta achado inútil. */
-const VERIFY_SHARE = 0.28;
+/**
+ * Parte do teto separada para a verificação. É pequena de propósito: achado que o revisor não
+ * teve verba para encontrar ninguém verifica, e a sobra da busca também vai para ela.
+ */
+const VERIFY_SHARE = 0.18;
 
 export const VERIFY_BUDGET = "verificação";
 

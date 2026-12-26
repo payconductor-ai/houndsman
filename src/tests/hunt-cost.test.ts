@@ -123,7 +123,7 @@ describe("teto de custo", () => {
 	test("a preparação entra na conta e a verba da verificação fica guardada", async () => {
 		const cap = new CostCap(1, { preparationUsd: 0.1 });
 		cap.reserveVerification();
-		await cap.meter(paid(0.62, "")).run(request);
+		await cap.meter(paid(0.72, "")).run(request);
 		const extra = { stage: "segunda opinião", key: "x", wantUsd: 0.1 };
 		expect(await cap.acquire(extra)).toBe(false);
 		cap.startVerification();
@@ -131,9 +131,9 @@ describe("teto de custo", () => {
 		await cap.meter(paid(0.2, "")).run(request);
 		expect(cap.report()).toEqual({
 			limitUsd: 1,
-			spentUsd: 0.92,
+			spentUsd: 1.02,
 			preparationUsd: 0.1,
-			searchUsd: 0.62,
+			searchUsd: 0.72,
 			verificationUsd: 0.2,
 			skipped: ["segunda opinião"],
 		});

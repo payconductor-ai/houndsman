@@ -214,7 +214,7 @@ O tempo de uma revisão é dominado por **turns dos subagentes** (ler arquivo/c�
   alteradas, até o máximo de `hunt.maxCostUsd` (padrão **US$ 0,60**; `0` desliga).
   `--max-cost <usd>` vale exatamente como informado. A conta inclui a **preparação** (tokens do
   `ai-usage.json` × preço do modelo; modelo desconhecido precisa de `ai.prices`). O teto é
-  dividido antes de gastar: 28% ficam guardados para a verificação, uma parte para a revisão
+  dividido antes de gastar: 18% ficam guardados para a verificação, uma parte para a revisão
   entre grupos e o resto é repartido entre os briefs. Cada sessão tem uma verba e é interrompida
   ao chegar perto dela; a sobra paga a retomada, a cobrança de cobertura e a segunda opinião,
   nessa prioridade. Achado que perdeu a segunda sessão de verificação fica na triagem. O resumo
