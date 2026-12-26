@@ -22,8 +22,11 @@ export const MIN_SESSION_USD = 0.006;
 /** Verba de uma sessão que não pediu valor. */
 const SESSION_USD = 0.03;
 
-/** Folga máxima sobre a estimativa de um brief quando há saldo. */
-const MAX_SLACK = 1.5;
+/**
+ * Folga máxima sobre a estimativa de um brief quando há saldo. Com 1,5, sessões eram
+ * interrompidas em poucos turnos enquanto metade do teto da revisão sobrava.
+ */
+const MAX_SLACK = 3;
 
 /** Parte do teto separada para a verificação, que é o que mais corta achado inútil. */
 const VERIFY_SHARE = 0.28;

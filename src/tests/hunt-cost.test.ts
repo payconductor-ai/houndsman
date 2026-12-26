@@ -159,6 +159,20 @@ describe("teto de custo", () => {
 		expect(cap.report().spentUsd).toBeCloseTo(0.3);
 	});
 
+	test("com saldo de sobra, a sessão passa da estimativa, mas com limite", async () => {
+		const grants: number[] = [];
+		const cap = new CostCap(1);
+		cap.allocate(new Map([["base", 0.05]]));
+		const runner = cap.meter({
+			run: async (input) => {
+				grants.push(input.maxCostUsd ?? Number.NaN);
+				return paid(0.01, "").run(input);
+			},
+		});
+		await runner.run({ ...request, costKey: "base" });
+		expect(grants[0]).toBeCloseTo(0.15);
+	});
+
 	test("etapa sem saldo espera a sobra das sessões; a de maior prioridade vai antes", async () => {
 		const cap = new CostCap(0.1);
 		cap.allocate(new Map([["base", 0.09]]));

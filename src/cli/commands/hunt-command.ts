@@ -313,7 +313,7 @@ export class HuntCommand implements Command {
 			}
 			if (report.totals.budgetExceeded > 0) {
 				context.logger.warn(
-					`${report.totals.budgetExceeded} watchdog(s) atingiram o teto de turnos ` +
+					`${report.totals.budgetExceeded} watchdog(s) interrompidos no limite da sessão (turnos ou verba) ` +
 						"(detalhe em `hunt-report.json`).",
 				);
 			}
