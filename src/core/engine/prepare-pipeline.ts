@@ -61,7 +61,7 @@ import {
 	LENS_BRIEF_SNIPPET_CHARS,
 } from "../defaults";
 import type { DiffSource } from "../diff-source";
-import { discoverDocs } from "../doc-discoverer";
+import { DocDiscoverer, discoverDocs } from "../doc-discoverer";
 import { selectByBudget, sortByRisk } from "../domain/budget";
 import { Watchdog } from "../domain/watchdog";
 import { ENV_NAMES } from "../env";
@@ -1355,7 +1355,6 @@ export class PreparePipeline {
 		};
 	} {
 		const { config } = this;
-		const docs = discoverDocs(Object.keys(classification.files), config);
 		const maxFilesPerBrief = briefFileLimit(config, classification.churn);
 		const renderer = new BriefRenderer();
 		const summary: {
@@ -1388,7 +1387,6 @@ export class PreparePipeline {
 					branch,
 					context,
 					candidates,
-					docs,
 					astAnalyses,
 					astImpact,
 					business,
@@ -1421,7 +1419,6 @@ export class PreparePipeline {
 				branch,
 				context,
 				candidates,
-				docs,
 				astAnalyses,
 				astImpact,
 				aiPlan: aiPlans?.get(id),
@@ -1445,7 +1442,6 @@ export class PreparePipeline {
 		branch: string;
 		context: ContextSummary | null;
 		candidates: readonly JevCandidate[];
-		docs: readonly string[];
 		astAnalyses?: ReadonlyMap<string, AstAnalysis>;
 		astImpact?: AstImpact;
 		aiPlan?: BriefPlan;
@@ -1488,6 +1484,10 @@ export class PreparePipeline {
 			args.astImpact,
 			new Set(Object.keys(args.classification.files)),
 		);
+		const docs = new DocDiscoverer(this.config).discoverForBrief(
+			[...args.files, ...args.overflow],
+			args.def.contextFiles,
+		);
 		const brief = args.renderer.render(new Watchdog(args.def), {
 			watchdogId: args.id,
 			files: args.files,
@@ -1501,7 +1501,8 @@ export class PreparePipeline {
 			outputPath: work.findingFile(args.id),
 			outputFormatPath: this.outputFormatPathFor(),
 			worktree: ctx.review.worktreePath,
-			docs: args.docs,
+			docs: docs.onDemand,
+			primaryDocs: docs.primary,
 			context: args.context,
 			candidates: args.candidates.filter((item) => item.watchdogId === args.id),
 			ast: astFiles,
@@ -1563,7 +1564,6 @@ export class PreparePipeline {
 		branch: string;
 		context: ContextSummary | null;
 		candidates: readonly JevCandidate[];
-		docs: readonly string[];
 		astAnalyses?: ReadonlyMap<string, AstAnalysis>;
 		astImpact?: AstImpact;
 		business?: BusinessSummary;
@@ -1590,7 +1590,6 @@ export class PreparePipeline {
 				branch: args.branch,
 				context: args.context,
 				candidates: args.candidates,
-				docs: args.docs,
 				astAnalyses: args.astAnalyses,
 				astImpact: args.astImpact,
 				business: args.business,
@@ -2188,7 +2187,7 @@ export class PreparePipeline {
 		const enricher = new AiBriefEnricher(ai);
 		if (!enricher.enabled) return { plans, inputHashes: {} };
 
-		const docs = discoverDocs(Object.keys(classification.files), config);
+		const discoverer = new DocDiscoverer(config);
 		const maxFilesPerBrief = briefFileLimit(config, classification.churn);
 		const inputs = [];
 		for (const id of activeIds) {
@@ -2206,7 +2205,11 @@ export class PreparePipeline {
 					maxFilesPerBrief,
 					config.priorities,
 				);
-			const { selected } = selection;
+			const { selected, overflow } = selection;
+			const docs = discoverer.discoverForBrief(
+				[...selected, ...overflow],
+				def.contextFiles,
+			);
 			const astFiles: AstFileBrief[] = selected.flatMap((file) => {
 				const analysis = astAnalyses?.get(file);
 				if (!analysis?.delta) return [];
@@ -2228,7 +2231,7 @@ export class PreparePipeline {
 				churn: classification.churn,
 				context,
 				ast: astFiles,
-				docs,
+				docs: [...docs.primary, ...docs.onDemand],
 				business,
 				snippets: briefSnippets(id, selection, patch),
 			});

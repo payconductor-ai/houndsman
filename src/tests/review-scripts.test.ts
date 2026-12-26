@@ -905,6 +905,30 @@ describe("houndsman brief", () => {
 		expect(brief).toContain("Arquivos do seu domínio (1)");
 	});
 
+	test("docs do domínio vêm separados dos que são sob demanda", () => {
+		const args = {
+			watchdogId: "alpha",
+			files: ["src/alpha/x.ts"],
+			branch: "main",
+			outputPath: "o.json",
+			outputFormatPath: OUTPUT_FORMAT,
+			docs: ["docs/OTHER.md"],
+			statuses: {},
+			deleted: [],
+		};
+		const brief = renderBrief(alphaWatchdog, {
+			...args,
+			primaryDocs: ["docs/ALPHA.md"],
+		});
+		const primary = brief.indexOf("ler antes do código");
+		expect(primary).toBeGreaterThan(-1);
+		expect(brief.indexOf("docs/ALPHA.md")).toBeGreaterThan(primary);
+		expect(brief.indexOf("docs/OTHER.md")).toBeGreaterThan(
+			brief.indexOf("sob demanda"),
+		);
+		expect(renderBrief(alphaWatchdog, args)).not.toContain("ler antes do código");
+	});
+
 	test("seção Deletados aparece só com `breakingChange`", () => {
 		const args = {
 			watchdogId: "alpha",

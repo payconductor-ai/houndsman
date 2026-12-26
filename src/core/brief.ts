@@ -781,12 +781,26 @@ export function defaultRenderBrief(
 		),
 	);
 	lines.push("## Como declarar a severidade", "", ...SEVERITY_GUIDE, "");
-	lines.push(
-		"## Docs de contexto (carregar sob demanda)",
-		"",
-		...args.docs.map(codeItem),
-		"",
-	);
+	if (args.primaryDocs?.length) {
+		lines.push(
+			"## Docs do domínio (ler antes do código)",
+			"",
+			"> Abra todos de uma vez, antes de qualquer outra leitura. Eles trazem regras, decisões e",
+			"> limitações aceitas, e **não contam** no orçamento de exploração.",
+			"> Se o doc divergir do código, vale o código: a divergência sozinha não é achado.",
+			"",
+			...args.primaryDocs.map(codeItem),
+			"",
+		);
+	}
+	if (args.docs.length > 0 || !args.primaryDocs?.length) {
+		lines.push(
+			"## Docs de contexto (carregar sob demanda)",
+			"",
+			...args.docs.map(codeItem),
+			"",
+		);
+	}
 	lines.push(
 		`## Arquivos do seu domínio (${args.files.length})`,
 		"",

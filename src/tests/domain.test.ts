@@ -232,6 +232,42 @@ describe("DocDiscoverer", () => {
 		expect(docs).toEqual(["AGENTS.md", "docs/DOMAIN.md", "docs/TESTS.md"]);
 	});
 
+	describe("discoverForBrief", () => {
+		const discoverer = new DocDiscoverer(
+			defineHoundsmanConfig({
+				...fakeHoundsmanConfig,
+				alwaysIncludeDocs: ["docs/REVIEW.md"],
+				docMappings: [
+					[/^src\//, ["docs/BACKEND.md"]],
+					[/^src\/orders\//, ["docs/ORDERS.md"]],
+					[/^src\/orders\/refund/, ["docs/REFUND.md"]],
+					[/^src\/cards\//, ["docs/CARDS.md"]],
+					[/^ui\//, ["docs/UI.md"]],
+				],
+			}),
+		);
+
+		test("só traz docs dos arquivos do brief", () => {
+			const { primary, onDemand } = discoverer.discoverForBrief(["ui/a.tsx"], []);
+			expect(primary).toEqual(["docs/UI.md"]);
+			expect(onDemand).toEqual(["docs/REVIEW.md"]);
+		});
+
+		test("declarados pelo watchdog vêm antes dos que cobrem mais arquivos", () => {
+			const { primary, onDemand } = discoverer.discoverForBrief(
+				["src/orders/a.ts", "src/orders/refund.ts", "src/cards/a.ts"],
+				["docs/REVIEW.md", "docs/REFUND.md", "docs/GLOSSARY.md"],
+			);
+			expect(primary).toEqual([
+				"docs/REVIEW.md",
+				"docs/REFUND.md",
+				"docs/BACKEND.md",
+				"docs/ORDERS.md",
+			]);
+			expect(onDemand).toEqual(["docs/CARDS.md", "docs/GLOSSARY.md"]);
+		});
+	});
+
 	test("o adaptador discoverDocs delega para a classe", () => {
 		expect(discoverDocs(["src/alpha/a.ts"], fakeHoundsmanConfig)).toEqual([
 			"README.md",

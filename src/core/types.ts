@@ -168,7 +168,10 @@ export type WatchdogRenderArgs = {
 	outputFormatPath: string;
 	/** Worktree onde a review roda (ausente = clone principal). */
 	worktree?: string;
+	/** Docs a abrir só se precisar. */
 	docs: readonly string[];
+	/** Docs do domínio a ler antes do código. */
+	primaryDocs?: readonly string[];
 	context?: WatchdogRenderContext | null;
 	candidates?: readonly WatchdogRenderCandidate[];
 	/** Estrutura/delta dos arquivos selecionados (AST). */

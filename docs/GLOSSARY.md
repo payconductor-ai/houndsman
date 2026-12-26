@@ -112,8 +112,8 @@ staging dos subagentes fica em `<HOUNDSMAN_HOME>/work/<reviewId>/` (ou em
 | **`reviewFocus`** | Prioridade de leitura — **paths** que o watchdog olha primeiro (não contém regra). |
 | **`exclude`** | O que o watchdog **nunca** deve carregar. |
 | **`breakingChange`** | Marca o watchdog como responsável por avaliar **deletados** do seu domínio. |
-| **`contextFiles`** | Docs que o watchdog deve consultar (não contém regra). |
-| **`docMappings`** | Regras `path → docs` do projeto. |
+| **`contextFiles`** | Docs que o watchdog deve consultar (não contém regra). No brief, vêm na frente quando também cobrem um arquivo dele. |
+| **`docMappings`** | Regras `path → docs` do projeto. Cada brief recebe só os docs dos próprios arquivos: até 3 para ler antes do código, o resto sob demanda. |
 | **`alwaysIncludeDocs`** | Docs sempre incluídos nos briefs (default `["AGENTS.md"]`). |
 | **`exclusions`** | Padrões de arquivos que **nunca** entram na revisão. |
 | **`discoverDocs`** | Função que resolve quais docs entram no brief. |

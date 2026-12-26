@@ -951,7 +951,11 @@ index 0000000..f4082f0
 - **Finding emergente** (\`Lógica:\`/\`Domínio:\`): preencha \`impactClass\` — \`flow-break\` (fluxo/capacidade não honrada), \`contract-drift\` (contrato/estado divergente), \`degradation\` (borda/erro frágil) ou \`cosmetic\`.
 - \`blocking\` fora de regra continua exigindo \`scenario\` + \`evidence\`; sem os dois, o motor rebaixa para \`attention\`.
 
-## Docs de contexto (carregar sob demanda)
+## Docs do domínio (ler antes do código)
+
+> Abra todos de uma vez, antes de qualquer outra leitura. Eles trazem regras, decisões e
+> limitações aceitas, e **não contam** no orçamento de exploração.
+> Se o doc divergir do código, vale o código: a divergência sozinha não é achado.
 
 - \`README.md\`
 
